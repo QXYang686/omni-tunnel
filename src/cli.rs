@@ -7,7 +7,7 @@ use clap::{Args, Parser, Subcommand};
 #[command(
     name = "omni-tunnel",
     version,
-    about = "Connect to an SSH server with a private key or password"
+    about = "Connect to an SSH server with a private key, ssh-agent, or password"
 )]
 pub struct Cli {
     #[command(flatten)]

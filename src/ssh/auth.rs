@@ -6,8 +6,8 @@ use russh::keys::{PrivateKeyWithHashAlg, load_secret_key};
 
 use super::Connection;
 
-/// Authenticate using a private key and/or password. When both are supplied,
-/// public-key authentication is tried first.
+/// Authenticate using an explicit private key and/or password. When neither is
+/// supplied, identities from the ssh-agent at `SSH_AUTH_SOCK` are tried.
 pub async fn authenticate(
     connection: &mut Connection,
     user: &str,
@@ -53,16 +53,92 @@ pub async fn authenticate(
     }
 
     if !authenticated {
-        let password = password.context("no authentication method available")?;
-        let auth = connection
-            .handle
-            .authenticate_password(user.to_owned(), password.to_owned())
-            .await
-            .with_context(|| format!("password authentication failed for user {user}"))?;
-        if !auth.success() {
-            bail!("password authentication rejected for user {user}");
+        if let Some(password) = password {
+            let auth = connection
+                .handle
+                .authenticate_password(user.to_owned(), password.to_owned())
+                .await
+                .with_context(|| format!("password authentication failed for user {user}"))?;
+            if !auth.success() {
+                bail!("password authentication rejected for user {user}");
+            }
+        } else if agent_configured() {
+            authenticate_with_agent(connection, user).await?;
+        } else {
+            bail!("no authentication method available");
         }
     }
 
     Ok(())
+}
+
+pub fn agent_configured() -> bool {
+    #[cfg(unix)]
+    {
+        std::env::var_os("SSH_AUTH_SOCK").is_some_and(|value| !value.is_empty())
+    }
+
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+#[cfg(unix)]
+async fn authenticate_with_agent(connection: &mut Connection, user: &str) -> Result<()> {
+    use russh::keys::agent::AgentIdentity;
+    use russh::keys::agent::client::AgentClient;
+
+    let mut agent = AgentClient::connect_env()
+        .await
+        .context("failed to connect to ssh-agent")?;
+    let identities = agent
+        .request_identities()
+        .await
+        .context("failed to list ssh-agent identities")?;
+
+    if identities.is_empty() {
+        bail!("ssh-agent has no identities");
+    }
+
+    let hash_alg = connection
+        .handle
+        .best_supported_rsa_hash()
+        .await
+        .context("failed to negotiate RSA signature hash")?
+        .flatten();
+
+    let mut last_error: Option<anyhow::Error> = None;
+    for identity in identities {
+        let result = match identity {
+            AgentIdentity::PublicKey { key, .. } => connection
+                .handle
+                .authenticate_publickey_with(user.to_owned(), key, hash_alg, &mut agent)
+                .await
+                .map_err(anyhow::Error::from),
+            AgentIdentity::Certificate { certificate, .. } => connection
+                .handle
+                .authenticate_certificate_with(user.to_owned(), certificate, hash_alg, &mut agent)
+                .await
+                .map_err(anyhow::Error::from),
+        };
+
+        match result {
+            Ok(auth) if auth.success() => return Ok(()),
+            Ok(_) => {}
+            Err(err) => {
+                last_error = Some(err.context("ssh-agent authentication failed"));
+            }
+        }
+    }
+
+    match last_error {
+        Some(err) => Err(err),
+        None => bail!("ssh-agent authentication rejected for user {user}"),
+    }
+}
+
+#[cfg(not(unix))]
+async fn authenticate_with_agent(_connection: &mut Connection, _user: &str) -> Result<()> {
+    bail!("ssh-agent authentication is not supported on this platform")
 }

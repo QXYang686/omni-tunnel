@@ -33,8 +33,13 @@ async fn run() -> Result<u8> {
         .filter(|user| !user.is_empty())
         .context("no login name: use -l LOGIN_NAME or USER@HOST")?;
 
-    if cli.connect.identity_file.is_none() && cli.connect.password.is_none() {
-        bail!("at least one of -i IDENTITY_FILE or --password PASSWORD is required");
+    if cli.connect.identity_file.is_none()
+        && cli.connect.password.is_none()
+        && !auth::agent_configured()
+    {
+        bail!(
+            "at least one of -i IDENTITY_FILE, --password PASSWORD, or an SSH agent (SSH_AUTH_SOCK) is required"
+        );
     }
 
     let mut connection = Connection::connect(&host, cli.connect.port).await?;
