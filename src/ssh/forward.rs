@@ -144,7 +144,7 @@ pub async fn run(
     connection: &Connection,
     local: &[ForwardSpec],
     remote: &[ForwardSpec],
-) -> Result<()> {
+) -> Result<u8> {
     let (pending_tx, mut pending_rx) = mpsc::unbounded_channel::<PendingLocal>();
     let mut listener_tasks = Vec::new();
 
@@ -240,5 +240,6 @@ pub async fn run(
     for task in listener_tasks {
         task.abort();
     }
-    wait_result
+    wait_result?;
+    Ok(0)
 }

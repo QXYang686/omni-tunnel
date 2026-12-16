@@ -56,14 +56,9 @@ async fn run() -> Result<u8> {
         Some(Command::Exec(args)) => exec::run(&connection, &args.command_string()).await,
         Some(Command::Shell) => shell::run(&connection).await,
         Some(Command::Agent(args)) => {
-            let _session =
-                agent::start_session(&connection, &args.identity_file, args.agent).await?;
-            connection.hold(&user).await.map(|()| 0)
+            agent::run(&connection, &args.identity_file, args.agent, &user).await
         }
-        Some(Command::Forward(args)) => {
-            forward::run(&connection, &args.local, &args.remote).await?;
-            Ok(0)
-        }
+        Some(Command::Forward(args)) => forward::run(&connection, &args.local, &args.remote).await,
     };
 
     connection.disconnect().await;

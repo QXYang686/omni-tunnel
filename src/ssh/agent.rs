@@ -24,15 +24,12 @@ pub struct AgentForwarder {
     use_local_agent: bool,
 }
 
-pub struct ForwardingSession {
-    _channel: russh::Channel<russh::client::Msg>,
-}
-
-pub async fn start_session(
+pub async fn run(
     connection: &Connection,
     identity_files: &[PathBuf],
     use_local_agent: bool,
-) -> Result<ForwardingSession> {
+    user: &str,
+) -> Result<u8> {
     let forwarder = AgentForwarder::load(identity_files, use_local_agent)?;
     connection.set_agent_forwarder(forwarder);
 
@@ -46,7 +43,9 @@ pub async fn start_session(
         .await
         .context("failed to request ssh-agent forwarding")?;
 
-    Ok(ForwardingSession { _channel: channel })
+    connection.hold(user).await?;
+    drop(channel);
+    Ok(0)
 }
 
 impl AgentForwarder {
