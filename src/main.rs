@@ -9,12 +9,16 @@ use clap::Parser;
 #[command(
     name = "omni-tunnel",
     version,
-    about = "Connect to an SSH server with a private key"
+    about = "Connect to an SSH server with a private key or password"
 )]
 struct Cli {
     /// Private key file
     #[arg(short, long, value_name = "IDENTITY_FILE")]
-    identity_file: PathBuf,
+    identity_file: Option<PathBuf>,
+
+    /// Password for password authentication
+    #[arg(long, value_name = "PASSWORD")]
+    password: Option<String>,
 
     /// SSH port
     #[arg(short, long, value_name = "PORT", default_value_t = 22)]
@@ -50,7 +54,18 @@ async fn run() -> Result<()> {
         .filter(|user| !user.is_empty())
         .context("no login name: use -l LOGIN_NAME or USER@HOST")?;
 
-    ssh::connect_and_hold(&host, cli.port, &user, &cli.identity_file).await
+    if cli.identity_file.is_none() && cli.password.is_none() {
+        bail!("at least one of -i IDENTITY_FILE or --password PASSWORD is required");
+    }
+
+    ssh::connect_and_hold(
+        &host,
+        cli.port,
+        &user,
+        cli.identity_file.as_deref(),
+        cli.password.as_deref(),
+    )
+    .await
 }
 
 fn parse_destination(destination: &str) -> Result<(Option<String>, String)> {
