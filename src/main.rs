@@ -33,7 +33,7 @@ async fn run() -> Result<u8> {
         .filter(|user| !user.is_empty())
         .context("no login name: use -l LOGIN_NAME or USER@HOST")?;
 
-    if cli.connect.identity_file.is_none()
+    if cli.connect.identity_file.is_empty()
         && cli.connect.password.is_none()
         && !auth::agent_configured()
     {
@@ -47,14 +47,14 @@ async fn run() -> Result<u8> {
         cli.connect.port,
         &user,
         cli.connect.jump.as_ref(),
-        cli.connect.identity_file.as_deref(),
+        &cli.connect.identity_file,
         cli.connect.password.as_deref(),
     )
     .await?;
     auth::authenticate(
         &mut connection,
         &user,
-        cli.connect.identity_file.as_deref(),
+        &cli.connect.identity_file,
         cli.connect.password.as_deref(),
     )
     .await?;

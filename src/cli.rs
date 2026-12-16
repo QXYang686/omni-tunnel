@@ -28,7 +28,7 @@ pub struct Cli {
 pub struct ConnectArgs {
     /// Private key file
     #[arg(short, long, value_name = "IDENTITY_FILE")]
-    pub identity_file: Option<PathBuf>,
+    pub identity_file: Vec<PathBuf>,
 
     /// Password for password authentication
     #[arg(long, value_name = "PASSWORD")]

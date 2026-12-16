@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use anyhow::Result;
@@ -95,7 +95,7 @@ pub async fn connect_target(
     target_port: u16,
     target_user: &str,
     jumps: Option<&JumpHosts>,
-    identity_file: Option<&Path>,
+    identity_files: &[PathBuf],
     password: Option<&str>,
 ) -> Result<Connection> {
     let mut chain = Vec::new();
@@ -108,7 +108,7 @@ pub async fn connect_target(
                 Some(stream) => Connection::connect_stream(stream, &spec.host, spec.port).await?,
                 None => Connection::connect(&spec.host, spec.port).await?,
             };
-            auth::authenticate(&mut hop, user, identity_file, password).await?;
+            auth::authenticate(&mut hop, user, identity_files, password).await?;
 
             let (next_host, next_port) = match jumps.hops.get(index + 1) {
                 Some(next) => (next.host.as_str(), next.port),

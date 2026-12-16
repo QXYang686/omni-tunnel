@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
@@ -6,33 +6,18 @@ use russh::keys::{PrivateKeyWithHashAlg, load_secret_key};
 
 use super::Connection;
 
-/// Authenticate using an explicit private key and/or password. When neither is
+/// Authenticate using explicit private keys and/or a password. When neither is
 /// supplied, identities from the ssh-agent at `SSH_AUTH_SOCK` are tried.
 pub async fn authenticate(
     connection: &mut Connection,
     user: &str,
-    identity_file: Option<&Path>,
+    identity_files: &[PathBuf],
     password: Option<&str>,
 ) -> Result<()> {
-    let key = match identity_file {
-        Some(identity_file) => match load_secret_key(identity_file, None) {
-            Ok(key) => Some(key),
-            Err(russh::keys::Error::KeyIsEncrypted) => bail!(
-                "private key {} is encrypted; passphrase-protected keys are not supported",
-                identity_file.display()
-            ),
-            Err(err) => {
-                return Err(err).with_context(|| {
-                    format!("failed to load private key {}", identity_file.display())
-                });
-            }
-        },
-        None => None,
-    };
-
     let mut authenticated = false;
 
-    if let Some(key) = key {
+    for identity_file in identity_files {
+        let key = load_private_key(identity_file)?;
         let rsa_hash = connection
             .handle
             .best_supported_rsa_hash()
@@ -47,8 +32,7 @@ pub async fn authenticate(
             .with_context(|| format!("public key authentication failed for user {user}"))?;
         if auth.success() {
             authenticated = true;
-        } else if password.is_none() {
-            bail!("public key authentication rejected for user {user}");
+            break;
         }
     }
 
@@ -62,6 +46,8 @@ pub async fn authenticate(
             if !auth.success() {
                 bail!("password authentication rejected for user {user}");
             }
+        } else if !identity_files.is_empty() {
+            bail!("public key authentication rejected for user {user}");
         } else if agent_configured() {
             authenticate_with_agent(connection, user).await?;
         } else {
@@ -70,6 +56,18 @@ pub async fn authenticate(
     }
 
     Ok(())
+}
+
+fn load_private_key(identity_file: &Path) -> Result<russh::keys::PrivateKey> {
+    match load_secret_key(identity_file, None) {
+        Ok(key) => Ok(key),
+        Err(russh::keys::Error::KeyIsEncrypted) => bail!(
+            "private key {} is encrypted; passphrase-protected keys are not supported",
+            identity_file.display()
+        ),
+        Err(err) => Err(err)
+            .with_context(|| format!("failed to load private key {}", identity_file.display())),
+    }
 }
 
 pub fn agent_configured() -> bool {
