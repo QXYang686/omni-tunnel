@@ -12,6 +12,7 @@ TARGETS=("$@")
 if [ "${#TARGETS[@]}" -eq 0 ]; then
     case "$HOST_OS" in
         Darwin) TARGETS=(aarch64-apple-darwin) ;;
+        Linux) TARGETS=(x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu) ;;
         *) TARGETS=(x86_64-pc-windows-gnu aarch64-pc-windows-gnullvm) ;;
     esac
 fi
@@ -30,6 +31,7 @@ for TARGET in "${TARGETS[@]}"; do
         aarch64-pc-windows-gnullvm)
             NEEDS_ZIP=1
             ;;
+        x86_64-unknown-linux-gnu | aarch64-unknown-linux-gnu) ;;
         *)
             echo "error: unsupported target: $TARGET" >&2
             exit 1
@@ -85,6 +87,15 @@ for TARGET in "${TARGETS[@]}"; do
             case "$TARGET" in
                 x86_64-*) PATTERN="x86-64" ;;
                 aarch64-*) PATTERN="arm64|aarch64" ;;
+            esac
+            ;;
+        *-linux-*)
+            BIN="target/$TARGET/release/omni-tunnel"
+            BIN_NAME="omni-tunnel"
+            FORMAT="tar.gz"
+            case "$TARGET" in
+                x86_64-*) PATTERN="x86-64" ;;
+                aarch64-*) PATTERN="aarch64|arm64" ;;
             esac
             ;;
     esac

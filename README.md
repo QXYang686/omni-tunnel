@@ -23,12 +23,13 @@ server closes it.
 
 ```sh
 ./scripts/package.sh aarch64-apple-darwin
+./scripts/package.sh x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
 ./scripts/package.sh x86_64-pc-windows-gnu aarch64-pc-windows-gnullvm
 ```
 
 `package.sh` takes one or more Rust target triples and creates one archive per
-target. With no arguments it packages `aarch64-apple-darwin` on macOS and both
-Windows targets elsewhere.
+target. With no arguments it packages the current platform: Apple Silicon on
+macOS, both Linux targets on Linux, and both Windows targets elsewhere.
 
 The macOS ARM64 package is written as:
 
@@ -50,6 +51,16 @@ aarch64-pc-windows-gnullvm   -> Windows ARM64
 Each Windows target produces a zip and checksum. Cross-compiling requires
 `cargo-zigbuild`, `zig`, the Rust targets, and `zip`; building
 `x86_64-pc-windows-gnu` additionally requires `nasm`.
+
+The supported Linux targets are:
+
+```text
+x86_64-unknown-linux-gnu    -> Linux x64 (glibc)
+aarch64-unknown-linux-gnu   -> Linux ARM64 (glibc)
+```
+
+Each Linux target produces a `.tar.gz` archive and checksum, and requires
+`cargo-zigbuild`, `zig`, and the corresponding Rust targets.
 
 The GitHub Actions workflow `.github/workflows/package.yml` runs the script
 on `workflow_dispatch` and on `v*` tags, uploads all archives as artifacts, and
