@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use clap::{ArgGroup, Args, Parser, Subcommand};
 
+use crate::ssh::forward::ForwardSpec;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "omni-tunnel",
@@ -50,6 +52,9 @@ pub enum Command {
 
     /// Forward ssh-agent requests through the connection
     Agent(AgentArgs),
+
+    /// Forward local and remote TCP ports
+    Forward(ForwardArgs),
 }
 
 #[derive(Debug, Args)]
@@ -85,6 +90,23 @@ pub struct AgentArgs {
     /// Also expose identities from the local ssh-agent
     #[arg(short = 'A', long)]
     pub agent: bool,
+}
+
+#[derive(Debug, Args)]
+#[command(group(
+    ArgGroup::new("forward_direction")
+        .required(true)
+        .multiple(true)
+        .args(["local", "remote"])
+))]
+pub struct ForwardArgs {
+    /// Local port forward: [bind_address:]port:host:hostport
+    #[arg(short = 'L', value_name = "LOCAL")]
+    pub local: Vec<ForwardSpec>,
+
+    /// Remote port forward: [bind_address:]port:host:hostport
+    #[arg(short = 'R', value_name = "REMOTE")]
+    pub remote: Vec<ForwardSpec>,
 }
 
 pub fn parse_destination(destination: &str) -> Result<(Option<String>, String)> {

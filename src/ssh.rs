@@ -1,4 +1,4 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -9,11 +9,17 @@ pub mod agent;
 pub mod auth;
 mod channel;
 pub mod exec;
+pub mod forward;
 pub mod shell;
 mod terminal;
 
 struct Client {
-    agent: Arc<OnceLock<Arc<agent::AgentForwarder>>>,
+    state: Arc<ClientState>,
+}
+
+struct ClientState {
+    agent_forwarder: OnceLock<Arc<agent::AgentForwarder>>,
+    remote_forwards: Mutex<Vec<forward::ForwardSpec>>,
 }
 
 impl client::Handler for Client {
@@ -34,11 +40,46 @@ impl client::Handler for Client {
         _session: &mut russh::client::Session,
     ) -> Result<(), Self::Error> {
         reply.accept().await;
-        if let Some(agent) = self.agent.get().cloned() {
+        if let Some(agent) = self.state.agent_forwarder.get().cloned() {
             tokio::spawn(async move {
                 let _ = agent.serve_channel(channel).await;
             });
         }
+        Ok(())
+    }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: russh::Channel<russh::client::Msg>,
+        connected_address: &str,
+        connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: russh::client::ChannelOpenHandle,
+        _session: &mut russh::client::Session,
+    ) -> Result<(), Self::Error> {
+        let target = self.state.remote_forwards.lock().ok().and_then(|rules| {
+            forward::find_remote_target(&rules, connected_address, connected_port)
+        });
+
+        let Some((host, port)) = target else {
+            reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
+            return Ok(());
+        };
+
+        tokio::spawn(async move {
+            match tokio::net::TcpStream::connect((host.as_str(), port)).await {
+                Ok(mut stream) => {
+                    reply.accept().await;
+                    let mut channel_stream = channel.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut channel_stream).await;
+                }
+                Err(_) => {
+                    reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
+                }
+            }
+        });
+
         Ok(())
     }
 }
@@ -48,16 +89,19 @@ pub struct Connection {
     handle: client::Handle<Client>,
     host: String,
     port: u16,
-    agent_forwarder: Arc<OnceLock<Arc<agent::AgentForwarder>>>,
+    state: Arc<ClientState>,
 }
 
 impl Connection {
     /// Establish the TCP connection and complete the SSH handshake.
     pub async fn connect(host: &str, port: u16) -> Result<Self> {
         let config = Arc::new(client::Config::default());
-        let agent_forwarder = Arc::new(OnceLock::new());
+        let state = Arc::new(ClientState {
+            agent_forwarder: OnceLock::new(),
+            remote_forwards: Mutex::new(Vec::new()),
+        });
         let client = Client {
-            agent: agent_forwarder.clone(),
+            state: state.clone(),
         };
         let handle = client::connect(config, (host, port), client)
             .await
@@ -67,12 +111,18 @@ impl Connection {
             handle,
             host: host.to_owned(),
             port,
-            agent_forwarder,
+            state,
         })
     }
 
     pub(crate) fn set_agent_forwarder(&self, forwarder: agent::AgentForwarder) {
-        let _ = self.agent_forwarder.set(Arc::new(forwarder));
+        let _ = self.state.agent_forwarder.set(Arc::new(forwarder));
+    }
+
+    pub(crate) fn add_remote_forward(&self, rule: forward::ForwardSpec) {
+        if let Ok(mut rules) = self.state.remote_forwards.lock() {
+            rules.push(rule);
+        }
     }
 
     /// Keep the connection open without opening any channels until Ctrl-C or
@@ -83,6 +133,10 @@ impl Connection {
             self.host, self.port
         );
 
+        self.wait_until_closed().await
+    }
+
+    pub(crate) async fn wait_until_closed(&self) -> Result<()> {
         loop {
             tokio::select! {
                 result = tokio::signal::ctrl_c() => {
