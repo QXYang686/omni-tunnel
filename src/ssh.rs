@@ -4,12 +4,14 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use russh::client;
 use russh::keys::PublicKeyOrCertificate;
+use tokio::io::{AsyncRead, AsyncWrite};
 
 pub mod agent;
 pub mod auth;
 mod channel;
 pub mod exec;
 pub mod forward;
+pub mod jump;
 pub mod shell;
 mod terminal;
 
@@ -20,6 +22,13 @@ struct Client {
 struct ClientState {
     agent_forwarder: OnceLock<Arc<agent::AgentForwarder>>,
     remote_forwards: Mutex<Vec<forward::ForwardSpec>>,
+}
+
+fn new_client_state() -> Arc<ClientState> {
+    Arc::new(ClientState {
+        agent_forwarder: OnceLock::new(),
+        remote_forwards: Mutex::new(Vec::new()),
+    })
 }
 
 impl client::Handler for Client {
@@ -90,16 +99,14 @@ pub struct Connection {
     host: String,
     port: u16,
     state: Arc<ClientState>,
+    jumps: Vec<Connection>,
 }
 
 impl Connection {
     /// Establish the TCP connection and complete the SSH handshake.
     pub async fn connect(host: &str, port: u16) -> Result<Self> {
         let config = Arc::new(client::Config::default());
-        let state = Arc::new(ClientState {
-            agent_forwarder: OnceLock::new(),
-            remote_forwards: Mutex::new(Vec::new()),
-        });
+        let state = new_client_state();
         let client = Client {
             state: state.clone(),
         };
@@ -112,7 +119,47 @@ impl Connection {
             host: host.to_owned(),
             port,
             state,
+            jumps: Vec::new(),
         })
+    }
+
+    pub(crate) async fn connect_stream<S>(stream: S, host: &str, port: u16) -> Result<Self>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let config = Arc::new(client::Config::default());
+        let state = new_client_state();
+        let client = Client {
+            state: state.clone(),
+        };
+        let handle = client::connect_stream(config, stream, client)
+            .await
+            .with_context(|| format!("failed to connect to {host}:{port} through jump host"))?;
+
+        Ok(Self {
+            handle,
+            host: host.to_owned(),
+            port,
+            state,
+            jumps: Vec::new(),
+        })
+    }
+
+    pub(crate) async fn open_direct_tcpip_stream(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> Result<russh::ChannelStream<russh::client::Msg>> {
+        let channel = self
+            .handle
+            .channel_open_direct_tcpip(host.to_owned(), u32::from(port), "127.0.0.1", 0)
+            .await
+            .with_context(|| format!("failed to open direct-tcpip channel to {host}:{port}"))?;
+        Ok(channel.into_stream())
+    }
+
+    pub(crate) fn set_jumps(&mut self, jumps: Vec<Connection>) {
+        self.jumps = jumps;
     }
 
     pub(crate) fn set_agent_forwarder(&self, forwarder: agent::AgentForwarder) {
@@ -159,5 +206,11 @@ impl Connection {
             .disconnect(russh::Disconnect::ByApplication, "", "en")
             .await
             .ok();
+        for jump in &self.jumps {
+            jump.handle
+                .disconnect(russh::Disconnect::ByApplication, "", "en")
+                .await
+                .ok();
+        }
     }
 }

@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use clap::Parser;
 
 use cli::{Cli, Command, parse_destination};
-use ssh::{Connection, agent, auth, exec, forward, shell};
+use ssh::{agent, auth, exec, forward, jump, shell};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -42,7 +42,15 @@ async fn run() -> Result<u8> {
         );
     }
 
-    let mut connection = Connection::connect(&host, cli.connect.port).await?;
+    let mut connection = jump::connect_target(
+        &host,
+        cli.connect.port,
+        &user,
+        cli.connect.jump.as_ref(),
+        cli.connect.identity_file.as_deref(),
+        cli.connect.password.as_deref(),
+    )
+    .await?;
     auth::authenticate(
         &mut connection,
         &user,

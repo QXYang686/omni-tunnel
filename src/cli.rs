@@ -4,6 +4,7 @@ use anyhow::{Result, bail};
 use clap::{ArgGroup, Args, Parser, Subcommand};
 
 use crate::ssh::forward::ForwardSpec;
+use crate::ssh::jump::JumpHosts;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -32,6 +33,10 @@ pub struct ConnectArgs {
     /// Password for password authentication
     #[arg(long, value_name = "PASSWORD")]
     pub password: Option<String>,
+
+    /// Jump host(s): [USER@]HOST[:PORT][,[USER@]HOST[:PORT]...]
+    #[arg(short = 'J', long, value_name = "DESTINATION")]
+    pub jump: Option<JumpHosts>,
 
     /// SSH port
     #[arg(short, long, value_name = "PORT", default_value_t = 22)]
