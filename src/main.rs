@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use clap::Parser;
 
 use cli::{Cli, Command, parse_destination};
+use ssh::{Connection, auth, exec, shell};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -36,21 +37,21 @@ async fn run() -> Result<u8> {
         bail!("at least one of -i IDENTITY_FILE or --password PASSWORD is required");
     }
 
-    let connection = ssh::Connection::connect(
-        &host,
-        cli.connect.port,
+    let mut connection = Connection::connect(&host, cli.connect.port).await?;
+    auth::authenticate(
+        &mut connection,
         &user,
         cli.connect.identity_file.as_deref(),
         cli.connect.password.as_deref(),
     )
     .await?;
 
-    match cli.command {
-        None => {
-            connection.hold().await?;
-            Ok(0)
-        }
-        Some(Command::Exec(args)) => connection.exec(&args.command_string()).await,
-        Some(Command::Shell) => connection.shell().await,
-    }
+    let result = match cli.command {
+        None => connection.hold(&user).await.map(|()| 0),
+        Some(Command::Exec(args)) => exec::run(&connection, &args.command_string()).await,
+        Some(Command::Shell) => shell::run(&connection).await,
+    };
+
+    connection.disconnect().await;
+    result
 }
