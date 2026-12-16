@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgGroup, Args, Parser, Subcommand};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -47,6 +47,9 @@ pub enum Command {
 
     /// Start an interactive shell on the remote host
     Shell,
+
+    /// Forward ssh-agent requests through the connection
+    Agent(AgentArgs),
 }
 
 #[derive(Debug, Args)]
@@ -65,6 +68,23 @@ impl ExecArgs {
     pub fn command_string(&self) -> String {
         self.command.join(" ")
     }
+}
+
+#[derive(Debug, Args)]
+#[command(group(
+    ArgGroup::new("agent_identity")
+        .required(true)
+        .multiple(true)
+        .args(["identity_file", "agent"])
+))]
+pub struct AgentArgs {
+    /// Local private key to expose through the forwarded agent
+    #[arg(short, long, value_name = "IDENTITY_FILE")]
+    pub identity_file: Vec<PathBuf>,
+
+    /// Also expose identities from the local ssh-agent
+    #[arg(short = 'A', long)]
+    pub agent: bool,
 }
 
 pub fn parse_destination(destination: &str) -> Result<(Option<String>, String)> {
