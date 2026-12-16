@@ -10,14 +10,26 @@ HOST_OS="$(uname -s)"
 
 TARGETS=("$@")
 if [ "${#TARGETS[@]}" -eq 0 ]; then
-    TARGETS=(aarch64-apple-darwin)
+    case "$HOST_OS" in
+        Darwin) TARGETS=(aarch64-apple-darwin) ;;
+        *) TARGETS=(x86_64-pc-windows-gnu aarch64-pc-windows-gnullvm) ;;
+    esac
 fi
 
 NEEDS_ZIG=0
+NEEDS_NASM=0
+NEEDS_ZIP=0
 
 for TARGET in "${TARGETS[@]}"; do
     case "$TARGET" in
         aarch64-apple-darwin) ;;
+        x86_64-pc-windows-gnu)
+            NEEDS_ZIP=1
+            NEEDS_NASM=1
+            ;;
+        aarch64-pc-windows-gnullvm)
+            NEEDS_ZIP=1
+            ;;
         *)
             echo "error: unsupported target: $TARGET" >&2
             exit 1
@@ -32,6 +44,14 @@ done
 if [ "$NEEDS_ZIG" = "1" ] && ! command -v cargo-zigbuild >/dev/null 2>&1; then
     echo "error: cargo-zigbuild is required for cross-compilation" >&2
     echo "install it with: cargo install cargo-zigbuild --locked" >&2
+    exit 1
+fi
+if [ "$NEEDS_NASM" = "1" ] && ! command -v nasm >/dev/null 2>&1; then
+    echo "error: nasm is required to build x86_64-pc-windows-gnu" >&2
+    exit 1
+fi
+if [ "$NEEDS_ZIP" = "1" ] && ! command -v zip >/dev/null 2>&1; then
+    echo "error: zip is required to create Windows archives" >&2
     exit 1
 fi
 
@@ -55,7 +75,17 @@ for TARGET in "${TARGETS[@]}"; do
         *-apple-darwin)
             BIN="target/$TARGET/release/omni-tunnel"
             BIN_NAME="omni-tunnel"
+            FORMAT="tar.gz"
             PATTERN="arm64|aarch64"
+            ;;
+        *-windows-*)
+            BIN="target/$TARGET/release/omni-tunnel.exe"
+            BIN_NAME="omni-tunnel.exe"
+            FORMAT="zip"
+            case "$TARGET" in
+                x86_64-*) PATTERN="x86-64" ;;
+                aarch64-*) PATTERN="arm64|aarch64" ;;
+            esac
             ;;
     esac
 
@@ -71,13 +101,19 @@ for TARGET in "${TARGETS[@]}"; do
 
     mkdir -p "$STAGE/$NAME" "$DIST"
     cp "$BIN" "$STAGE/$NAME/$BIN_NAME"
-    chmod 755 "$STAGE/$NAME/$BIN_NAME"
+    if [ "$BIN_NAME" = "omni-tunnel" ]; then
+        chmod 755 "$STAGE/$NAME/$BIN_NAME"
+    fi
     if [ -f README.md ]; then
         cp README.md "$STAGE/$NAME/README.md"
     fi
 
-    ARCHIVE="$NAME.tar.gz"
-    tar -C "$STAGE" -czf "$DIST/$ARCHIVE" "$NAME"
+    ARCHIVE="$NAME.$FORMAT"
+    if [ "$FORMAT" = "zip" ]; then
+        (cd "$STAGE" && zip -qr "$DIST/$ARCHIVE" "$NAME")
+    else
+        tar -C "$STAGE" -czf "$DIST/$ARCHIVE" "$NAME"
+    fi
 
     if command -v shasum >/dev/null 2>&1; then
         (cd "$DIST" && shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256")

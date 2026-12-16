@@ -23,10 +23,12 @@ server closes it.
 
 ```sh
 ./scripts/package.sh aarch64-apple-darwin
+./scripts/package.sh x86_64-pc-windows-gnu aarch64-pc-windows-gnullvm
 ```
 
 `package.sh` takes one or more Rust target triples and creates one archive per
-target. With no arguments it packages `aarch64-apple-darwin`.
+target. With no arguments it packages `aarch64-apple-darwin` on macOS and both
+Windows targets elsewhere.
 
 The macOS ARM64 package is written as:
 
@@ -37,6 +39,17 @@ dist/omni-tunnel-v<version>-aarch64-apple-darwin.tar.gz.sha256
 
 On macOS it uses the native SDK. On other hosts it requires
 `cargo-zigbuild`, `zig`, and the `aarch64-apple-darwin` Rust target.
+
+The supported Windows targets are:
+
+```text
+x86_64-pc-windows-gnu        -> Windows x64
+aarch64-pc-windows-gnullvm   -> Windows ARM64
+```
+
+Each Windows target produces a zip and checksum. Cross-compiling requires
+`cargo-zigbuild`, `zig`, the Rust targets, and `zip`; building
+`x86_64-pc-windows-gnu` additionally requires `nasm`.
 
 The GitHub Actions workflow `.github/workflows/package.yml` runs the script
 on `workflow_dispatch` and on `v*` tags, uploads all archives as artifacts, and
