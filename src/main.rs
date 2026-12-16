@@ -1,52 +1,30 @@
+mod cli;
 mod ssh;
 
-use std::path::PathBuf;
+use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 
-#[derive(Debug, Parser)]
-#[command(
-    name = "omni-tunnel",
-    version,
-    about = "Connect to an SSH server with a private key or password"
-)]
-struct Cli {
-    /// Private key file
-    #[arg(short, long, value_name = "IDENTITY_FILE")]
-    identity_file: Option<PathBuf>,
-
-    /// Password for password authentication
-    #[arg(long, value_name = "PASSWORD")]
-    password: Option<String>,
-
-    /// SSH port
-    #[arg(short, long, value_name = "PORT", default_value_t = 22)]
-    port: u16,
-
-    /// Login name; overrides USER in USER@HOST
-    #[arg(short = 'l', long, value_name = "LOGIN_NAME")]
-    login_name: Option<String>,
-
-    /// Destination: [USER@]HOST
-    #[arg(value_name = "[USER@]HOST")]
-    destination: String,
-}
+use cli::{Cli, Command, parse_destination};
 
 #[tokio::main]
-async fn main() {
-    if let Err(err) = run().await {
-        eprintln!("omni-tunnel: {err:#}");
-        std::process::exit(1);
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(code) => ExitCode::from(code),
+        Err(err) => {
+            eprintln!("omni-tunnel: {err:#}");
+            ExitCode::FAILURE
+        }
     }
 }
 
-async fn run() -> Result<()> {
+async fn run() -> Result<u8> {
     let cli = Cli::parse();
 
     let (dest_user, host) = parse_destination(&cli.destination)?;
-    let user = match cli.login_name {
-        Some(login_name) if !login_name.is_empty() => Some(login_name),
+    let user = match cli.connect.login_name.as_deref() {
+        Some(login_name) if !login_name.is_empty() => Some(login_name.to_owned()),
         Some(_) => bail!("login name must not be empty"),
         None => dest_user,
     };
@@ -54,32 +32,24 @@ async fn run() -> Result<()> {
         .filter(|user| !user.is_empty())
         .context("no login name: use -l LOGIN_NAME or USER@HOST")?;
 
-    if cli.identity_file.is_none() && cli.password.is_none() {
+    if cli.connect.identity_file.is_none() && cli.connect.password.is_none() {
         bail!("at least one of -i IDENTITY_FILE or --password PASSWORD is required");
     }
 
-    ssh::connect_and_hold(
+    let connection = ssh::Connection::connect(
         &host,
-        cli.port,
+        cli.connect.port,
         &user,
-        cli.identity_file.as_deref(),
-        cli.password.as_deref(),
+        cli.connect.identity_file.as_deref(),
+        cli.connect.password.as_deref(),
     )
-    .await
-}
+    .await?;
 
-fn parse_destination(destination: &str) -> Result<(Option<String>, String)> {
-    let (user, host) = match destination.rsplit_once('@') {
-        Some((user, host)) => (Some(user.to_owned()), host),
-        None => (None, destination),
-    };
-
-    if host.is_empty() {
-        bail!("destination host must not be empty");
+    match cli.command {
+        None => {
+            connection.hold().await?;
+            Ok(0)
+        }
+        Some(Command::Exec(args)) => connection.exec(&args.command_string()).await,
     }
-    if host.contains('@') {
-        bail!("invalid destination: {destination}");
-    }
-
-    Ok((user, host.to_owned()))
 }

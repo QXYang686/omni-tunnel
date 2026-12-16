@@ -1,0 +1,81 @@
+use std::path::PathBuf;
+
+use anyhow::{Result, bail};
+use clap::{Args, Parser, Subcommand};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "omni-tunnel",
+    version,
+    about = "Connect to an SSH server with a private key or password"
+)]
+pub struct Cli {
+    #[command(flatten)]
+    pub connect: ConnectArgs,
+
+    /// Destination: [USER@]HOST
+    #[arg(value_name = "[USER@]HOST")]
+    pub destination: String,
+
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[derive(Debug, Args)]
+pub struct ConnectArgs {
+    /// Private key file
+    #[arg(short, long, value_name = "IDENTITY_FILE")]
+    pub identity_file: Option<PathBuf>,
+
+    /// Password for password authentication
+    #[arg(long, value_name = "PASSWORD")]
+    pub password: Option<String>,
+
+    /// SSH port
+    #[arg(short, long, value_name = "PORT", default_value_t = 22)]
+    pub port: u16,
+
+    /// Login name; overrides USER in USER@HOST
+    #[arg(short = 'l', long, value_name = "LOGIN_NAME")]
+    pub login_name: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Execute a command on the remote host
+    Exec(ExecArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ExecArgs {
+    /// Remote command and its arguments
+    #[arg(
+        required = true,
+        trailing_var_arg = true,
+        allow_hyphen_values = true,
+        value_name = "COMMAND"
+    )]
+    pub command: Vec<String>,
+}
+
+impl ExecArgs {
+    pub fn command_string(&self) -> String {
+        self.command.join(" ")
+    }
+}
+
+pub fn parse_destination(destination: &str) -> Result<(Option<String>, String)> {
+    let (user, host) = match destination.rsplit_once('@') {
+        Some((user, host)) => (Some(user.to_owned()), host),
+        None => (None, destination),
+    };
+
+    if host.is_empty() {
+        bail!("destination host must not be empty");
+    }
+    if host.contains('@') {
+        bail!("invalid destination: {destination}");
+    }
+
+    Ok((user, host.to_owned()))
+}
