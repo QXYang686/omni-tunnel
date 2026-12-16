@@ -44,6 +44,9 @@ pub struct ConnectArgs {
 pub enum Command {
     /// Execute a command on the remote host
     Exec(ExecArgs),
+
+    /// Start an interactive shell on the remote host
+    Shell,
 }
 
 #[derive(Debug, Args)]

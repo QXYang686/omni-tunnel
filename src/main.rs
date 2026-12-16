@@ -51,5 +51,6 @@ async fn run() -> Result<u8> {
             Ok(0)
         }
         Some(Command::Exec(args)) => connection.exec(&args.command_string()).await,
+        Some(Command::Shell) => connection.shell().await,
     }
 }
