@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
 use crate::runtime::ShutdownSignal;
 use crate::spec::ForwardSpec;
@@ -98,10 +99,11 @@ pub async fn run(
             .await?;
     }
 
-    let mut pump_tasks = Vec::new();
+    let mut pump_tasks = JoinSet::new();
     loop {
         tokio::select! {
             _ = shutdown.cancelled() => break,
+            Some(_) = pump_tasks.join_next(), if !pump_tasks.is_empty() => {}
             Some(pending) = pending_rx.recv() => {
                 let channel = connection
                     .open_direct_tcpip_channel(
@@ -112,12 +114,12 @@ pub async fn run(
                     )
                     .await;
                 if let Ok(channel) = channel {
-                    pump_tasks.push(tokio::spawn(async move {
+                    pump_tasks.spawn(async move {
                         let mut stream = pending.stream;
                         let mut channel_stream = channel.into_stream();
                         let _ =
                             tokio::io::copy_bidirectional(&mut stream, &mut channel_stream).await;
-                    }));
+                    });
                 }
             }
         }
@@ -126,8 +128,7 @@ pub async fn run(
     for task in listener_tasks {
         task.abort();
     }
-    for task in pump_tasks {
-        task.abort();
-    }
+    pump_tasks.abort_all();
+    while pump_tasks.join_next().await.is_some() {}
     Ok(0)
 }
