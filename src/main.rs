@@ -1,5 +1,6 @@
 mod cli;
 mod commands;
+mod proxy;
 mod runtime;
 mod session;
 mod spec;

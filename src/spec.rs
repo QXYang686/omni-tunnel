@@ -58,6 +58,121 @@ impl fmt::Display for ForwardSpec {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProxyProtocol {
+    Socks5,
+    Http,
+}
+
+impl fmt::Display for ProxyProtocol {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Socks5 => write!(formatter, "socks5"),
+            Self::Http => write!(formatter, "http"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProxyForwardSpec {
+    pub protocol: ProxyProtocol,
+    pub bind_address: String,
+    pub bind_port: u16,
+}
+
+impl ProxyForwardSpec {
+    fn parse(protocol: ProxyProtocol, value: &str) -> std::result::Result<Self, String> {
+        let (bind_address, bind_port) = parse_bind(value)?;
+        Ok(Self {
+            protocol,
+            bind_address,
+            bind_port,
+        })
+    }
+}
+
+impl fmt::Display for ProxyForwardSpec {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{}://{}:{}",
+            self.protocol,
+            format_address(&self.bind_address),
+            self.bind_port
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForwardRule {
+    Tcp(ForwardSpec),
+    Proxy(ProxyForwardSpec),
+}
+
+impl FromStr for ForwardRule {
+    type Err = String;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        if let Some(rest) = value.strip_prefix("socks5://") {
+            return Ok(Self::Proxy(ProxyForwardSpec::parse(
+                ProxyProtocol::Socks5,
+                rest,
+            )?));
+        }
+        if let Some(rest) = value.strip_prefix("http://") {
+            return Ok(Self::Proxy(ProxyForwardSpec::parse(
+                ProxyProtocol::Http,
+                rest,
+            )?));
+        }
+        if value.contains("://") {
+            return Err("unsupported proxy protocol; expected socks5:// or http://".to_owned());
+        }
+        ForwardSpec::from_str(value).map(Self::Tcp)
+    }
+}
+
+impl fmt::Display for ForwardRule {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Tcp(spec) => spec.fmt(formatter),
+            Self::Proxy(spec) => spec.fmt(formatter),
+        }
+    }
+}
+
+fn parse_bind(value: &str) -> std::result::Result<(String, u16), String> {
+    let fields = split_fields(value)?;
+    let (bind_address, bind_port) = match fields.as_slice() {
+        [port] => ("127.0.0.1", *port),
+        [bind_address, port] => (*bind_address, *port),
+        _ => return Err("expected [bind_address:]port".to_owned()),
+    };
+
+    let bind_address = match bind_address {
+        "" => "127.0.0.1",
+        "*" => "0.0.0.0",
+        address => address,
+    };
+    let bind_address = unbracket(bind_address)?;
+    if bind_address.is_empty() {
+        return Err("bind address must not be empty".to_owned());
+    }
+    let bind_port = bind_port
+        .parse::<u16>()
+        .map_err(|_| format!("invalid port '{bind_port}'"))?;
+
+    Ok((bind_address.to_owned(), bind_port))
+}
+
+fn format_address(address: &str) -> String {
+    if address.contains(':') {
+        format!("[{address}]")
+    } else {
+        address.to_owned()
+    }
+}
+
 fn split_fields(value: &str) -> std::result::Result<Vec<&str>, String> {
     let mut fields = Vec::new();
     let mut field_start = 0;
@@ -123,6 +238,27 @@ pub fn find_remote_target(
         return None;
     }
     Some((rule.host.clone(), rule.host_port))
+}
+
+pub fn find_remote_proxy(
+    rules: &[ProxyForwardSpec],
+    connected_address: &str,
+    connected_port: u32,
+) -> Option<ProxyForwardSpec> {
+    if let Some(rule) = rules.iter().find(|rule| {
+        u32::from(rule.bind_port) == connected_port && rule.bind_address == connected_address
+    }) {
+        return Some(rule.clone());
+    }
+
+    let mut matches = rules
+        .iter()
+        .filter(|rule| u32::from(rule.bind_port) == connected_port);
+    let rule = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(rule.clone())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

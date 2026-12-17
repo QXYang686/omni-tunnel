@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use clap::{ArgGroup, Args, Parser, Subcommand};
 
-use crate::spec::{ForwardSpec, JumpHosts};
+use crate::spec::{ForwardRule, JumpHosts};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -108,13 +108,13 @@ pub struct AgentArgs {
         .args(["local", "remote"])
 ))]
 pub struct ForwardArgs {
-    /// Local port forward: [bind_address:]port:host:hostport
-    #[arg(short = 'L', value_name = "LOCAL")]
-    pub local: Vec<ForwardSpec>,
+    /// Local forward: [bind:]port:host:hostport | socks5://[bind:]port | http://[bind:]port
+    #[arg(short = 'L', long = "local", value_name = "LOCAL")]
+    pub local: Vec<ForwardRule>,
 
-    /// Remote port forward: [bind_address:]port:host:hostport
-    #[arg(short = 'R', value_name = "REMOTE")]
-    pub remote: Vec<ForwardSpec>,
+    /// Remote forward: [bind:]port:host:hostport | socks5://[bind:]port | http://[bind:]port
+    #[arg(short = 'R', long = "remote", value_name = "REMOTE")]
+    pub remote: Vec<ForwardRule>,
 }
 
 #[derive(Debug, Args)]

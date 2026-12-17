@@ -1,102 +1,185 @@
 use std::net::SocketAddr;
 
 use anyhow::{Context, Result};
-use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncWrite, AsyncWriteExt, BufStream};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
+use crate::proxy;
 use crate::runtime::ShutdownSignal;
-use crate::spec::ForwardSpec;
+use crate::spec::{ForwardRule, ForwardSpec, ProxyForwardSpec};
 use crate::ssh::Connection;
 
-struct PendingLocal {
-    stream: TcpStream,
-    peer: SocketAddr,
-    spec: ForwardSpec,
+enum PendingLocal {
+    Fixed {
+        stream: TcpStream,
+        peer: SocketAddr,
+        spec: ForwardSpec,
+    },
+    Proxy {
+        stream: TcpStream,
+        peer: SocketAddr,
+        spec: ProxyForwardSpec,
+    },
 }
 
 /// Start all local and remote forwards and keep running until Ctrl-C or the
 /// connection closes.
 pub async fn run(
     connection: Connection,
-    local: Vec<ForwardSpec>,
-    remote: Vec<ForwardSpec>,
+    local: Vec<ForwardRule>,
+    remote: Vec<ForwardRule>,
     mut stderr: impl AsyncWrite + Unpin + Send + 'static,
     mut shutdown: ShutdownSignal,
 ) -> Result<u8> {
     let (pending_tx, mut pending_rx) = mpsc::unbounded_channel::<PendingLocal>();
     let mut listener_tasks = Vec::new();
 
-    for spec in &local {
-        let listener = TcpListener::bind((spec.bind_address.as_str(), spec.bind_port))
+    for rule in local {
+        let (bind_address, bind_port) = match &rule {
+            ForwardRule::Tcp(spec) => (spec.bind_address.as_str(), spec.bind_port),
+            ForwardRule::Proxy(proxy) => (proxy.bind_address.as_str(), proxy.bind_port),
+        };
+        let listener = TcpListener::bind((bind_address, bind_port))
             .await
-            .with_context(|| format!("failed to bind local forward {spec}"))?;
+            .with_context(|| format!("failed to bind local forward {rule}"))?;
         let local_address = listener
             .local_addr()
             .context("failed to read local forward address")?;
-        stderr
-            .write_all(
-                format!(
-                    "forwarding local {local_address} -> {}:{}\n",
-                    spec.host, spec.host_port
-                )
-                .as_bytes(),
-            )
-            .await?;
 
-        let tx = pending_tx.clone();
-        let target = spec.clone();
-        listener_tasks.push(tokio::spawn(async move {
-            while let Ok((stream, peer)) = listener.accept().await {
-                if tx
-                    .send(PendingLocal {
-                        stream,
-                        peer,
-                        spec: target.clone(),
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        match rule {
+            ForwardRule::Tcp(spec) => {
+                stderr
+                    .write_all(
+                        format!(
+                            "forwarding local {local_address} -> {}:{}\n",
+                            spec.host, spec.host_port
+                        )
+                        .as_bytes(),
+                    )
+                    .await?;
+
+                let tx = pending_tx.clone();
+                let target = spec;
+                listener_tasks.push(tokio::spawn(async move {
+                    while let Ok((stream, peer)) = listener.accept().await {
+                        if tx
+                            .send(PendingLocal::Fixed {
+                                stream,
+                                peer,
+                                spec: target.clone(),
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }));
             }
-        }));
+            ForwardRule::Proxy(spec) => {
+                stderr
+                    .write_all(
+                        format!(
+                            "listening {} proxy on {local_address} (local -> remote)\n",
+                            spec.protocol
+                        )
+                        .as_bytes(),
+                    )
+                    .await?;
+
+                let tx = pending_tx.clone();
+                let target = spec;
+                listener_tasks.push(tokio::spawn(async move {
+                    while let Ok((stream, peer)) = listener.accept().await {
+                        if tx
+                            .send(PendingLocal::Proxy {
+                                stream,
+                                peer,
+                                spec: target.clone(),
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }));
+            }
+        }
     }
     drop(pending_tx);
 
-    for spec in &remote {
-        if spec.bind_port != 0 {
-            connection.add_remote_forward(spec.clone());
-        }
+    for rule in remote {
+        match rule {
+            ForwardRule::Tcp(spec) => {
+                if spec.bind_port != 0 {
+                    connection.add_remote_forward(spec.clone());
+                }
 
-        let returned_port = connection
-            .tcpip_forward(&spec.bind_address, spec.bind_port)
-            .await
-            .with_context(|| {
-                format!(
-                    "failed to request remote forward {}:{}",
-                    spec.bind_address, spec.bind_port
-                )
-            })?;
-        let bound_port = if spec.bind_port == 0 {
-            let port =
-                u16::try_from(returned_port).context("remote forward returned an invalid port")?;
-            let mut rule = spec.clone();
-            rule.bind_port = port;
-            connection.add_remote_forward(rule);
-            port
-        } else {
-            spec.bind_port
-        };
-        stderr
-            .write_all(
-                format!(
-                    "forwarding remote {}:{} -> {}:{}\n",
-                    spec.bind_address, bound_port, spec.host, spec.host_port
-                )
-                .as_bytes(),
-            )
-            .await?;
+                let returned_port = connection
+                    .tcpip_forward(&spec.bind_address, spec.bind_port)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "failed to request remote forward {}:{}",
+                            spec.bind_address, spec.bind_port
+                        )
+                    })?;
+                let bound_port = if spec.bind_port == 0 {
+                    let port = u16::try_from(returned_port)
+                        .context("remote forward returned an invalid port")?;
+                    let mut rule = spec.clone();
+                    rule.bind_port = port;
+                    connection.add_remote_forward(rule);
+                    port
+                } else {
+                    spec.bind_port
+                };
+                stderr
+                    .write_all(
+                        format!(
+                            "forwarding remote {}:{} -> {}:{}\n",
+                            spec.bind_address, bound_port, spec.host, spec.host_port
+                        )
+                        .as_bytes(),
+                    )
+                    .await?;
+            }
+            ForwardRule::Proxy(spec) => {
+                if spec.bind_port != 0 {
+                    connection.add_remote_proxy(spec.clone());
+                }
+
+                let returned_port = connection
+                    .tcpip_forward(&spec.bind_address, spec.bind_port)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "failed to request remote proxy {}:{}",
+                            spec.bind_address, spec.bind_port
+                        )
+                    })?;
+                let bound_port = if spec.bind_port == 0 {
+                    let port = u16::try_from(returned_port)
+                        .context("remote forward returned an invalid port")?;
+                    let mut rule = spec.clone();
+                    rule.bind_port = port;
+                    connection.add_remote_proxy(rule);
+                    port
+                } else {
+                    spec.bind_port
+                };
+                stderr
+                    .write_all(
+                        format!(
+                            "listening {} proxy on remote {}:{} (remote -> local)\n",
+                            spec.protocol, spec.bind_address, bound_port
+                        )
+                        .as_bytes(),
+                    )
+                    .await?;
+            }
+        }
     }
 
     let mut pump_tasks = JoinSet::new();
@@ -105,21 +188,34 @@ pub async fn run(
             _ = shutdown.cancelled() => break,
             Some(_) = pump_tasks.join_next(), if !pump_tasks.is_empty() => {}
             Some(pending) = pending_rx.recv() => {
-                let channel = connection
-                    .open_direct_tcpip_channel(
-                        &pending.spec.host,
-                        pending.spec.host_port,
-                        &pending.peer.ip().to_string(),
-                        pending.peer.port(),
-                    )
-                    .await;
-                if let Ok(channel) = channel {
-                    pump_tasks.spawn(async move {
-                        let mut stream = pending.stream;
-                        let mut channel_stream = channel.into_stream();
-                        let _ =
-                            tokio::io::copy_bidirectional(&mut stream, &mut channel_stream).await;
-                    });
+                match pending {
+                    PendingLocal::Fixed { stream, peer, spec } => {
+                        let channel = connection
+                            .open_direct_tcpip_channel(
+                                &spec.host,
+                                spec.host_port,
+                                &peer.ip().to_string(),
+                                peer.port(),
+                            )
+                            .await;
+                        if let Ok(channel) = channel {
+                            pump_tasks.spawn(async move {
+                                let mut stream = stream;
+                                let mut channel_stream = channel.into_stream();
+                                let _ = tokio::io::copy_bidirectional(
+                                    &mut stream,
+                                    &mut channel_stream,
+                                )
+                                .await;
+                            });
+                        }
+                    }
+                    PendingLocal::Proxy { stream, peer, spec } => {
+                        let connection = connection.clone();
+                        pump_tasks.spawn(async move {
+                            let _ = serve_local_proxy(connection, stream, peer, spec).await;
+                        });
+                    }
                 }
             }
         }
@@ -131,4 +227,40 @@ pub async fn run(
     pump_tasks.abort_all();
     while pump_tasks.join_next().await.is_some() {}
     Ok(0)
+}
+
+async fn serve_local_proxy(
+    connection: Connection,
+    stream: TcpStream,
+    peer: SocketAddr,
+    spec: ProxyForwardSpec,
+) -> Result<()> {
+    let mut stream = BufStream::new(stream);
+    let target = tokio::time::timeout(
+        proxy::HANDSHAKE_TIMEOUT,
+        proxy::read_request(&mut stream, spec.protocol),
+    )
+    .await
+    .context("proxy handshake timed out")??;
+
+    match connection
+        .open_direct_tcpip_channel(
+            &target.host,
+            target.port,
+            &peer.ip().to_string(),
+            peer.port(),
+        )
+        .await
+    {
+        Ok(channel) => {
+            proxy::send_success(&mut stream, spec.protocol).await?;
+            let mut channel_stream = channel.into_stream();
+            let _ = tokio::io::copy_bidirectional(&mut stream, &mut channel_stream).await;
+            Ok(())
+        }
+        Err(err) => {
+            let _ = proxy::send_failure(&mut stream, spec.protocol).await;
+            Err(err)
+        }
+    }
 }

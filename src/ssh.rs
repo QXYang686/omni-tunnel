@@ -7,7 +7,7 @@ use russh::keys::PublicKeyOrCertificate;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::spec::{ForwardSpec, find_remote_target};
+use crate::spec::{ForwardSpec, ProxyForwardSpec, find_remote_proxy, find_remote_target};
 
 pub mod agent;
 pub mod auth;
@@ -20,12 +20,14 @@ struct Client {
 struct ClientState {
     agent_forwarder: OnceLock<Arc<agent::AgentForwarder>>,
     remote_forwards: StdMutex<Vec<ForwardSpec>>,
+    remote_proxies: StdMutex<Vec<ProxyForwardSpec>>,
 }
 
 fn new_client_state() -> Arc<ClientState> {
     Arc::new(ClientState {
         agent_forwarder: OnceLock::new(),
         remote_forwards: StdMutex::new(Vec::new()),
+        remote_proxies: StdMutex::new(Vec::new()),
     })
 }
 
@@ -72,22 +74,39 @@ impl client::Handler for Client {
             .ok()
             .and_then(|rules| find_remote_target(&rules, connected_address, connected_port));
 
-        let Some((host, port)) = target else {
+        if let Some((host, port)) = target {
+            tokio::spawn(async move {
+                match tokio::net::TcpStream::connect((host.as_str(), port)).await {
+                    Ok(mut stream) => {
+                        reply.accept().await;
+                        let mut channel_stream = channel.into_stream();
+                        let _ =
+                            tokio::io::copy_bidirectional(&mut stream, &mut channel_stream).await;
+                    }
+                    Err(_) => {
+                        reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
+                    }
+                }
+            });
+            return Ok(());
+        }
+
+        let proxy = self
+            .state
+            .remote_proxies
+            .lock()
+            .ok()
+            .and_then(|rules| find_remote_proxy(&rules, connected_address, connected_port));
+
+        let Some(proxy) = proxy else {
             reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
             return Ok(());
         };
 
         tokio::spawn(async move {
-            match tokio::net::TcpStream::connect((host.as_str(), port)).await {
-                Ok(mut stream) => {
-                    reply.accept().await;
-                    let mut channel_stream = channel.into_stream();
-                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut channel_stream).await;
-                }
-                Err(_) => {
-                    reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
-                }
-            }
+            reply.accept().await;
+            let stream = channel.into_stream();
+            let _ = crate::proxy::serve_reverse(stream, proxy.protocol).await;
         });
 
         Ok(())
@@ -173,6 +192,12 @@ impl Connection {
     pub(crate) fn add_remote_forward(&self, rule: ForwardSpec) {
         if let Ok(mut rules) = self.state.remote_forwards.lock() {
             rules.push(rule);
+        }
+    }
+
+    pub(crate) fn add_remote_proxy(&self, proxy: ProxyForwardSpec) {
+        if let Ok(mut proxies) = self.state.remote_proxies.lock() {
+            proxies.push(proxy);
         }
     }
 
