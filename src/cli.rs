@@ -10,15 +10,16 @@ use crate::spec::{ForwardRule, JumpHosts};
 #[command(
     name = "omni-tunnel",
     version,
-    about = "Connect to an SSH server with a private key, ssh-agent, or password"
+    about = "Connect to an SSH server with a private key, ssh-agent, or password",
+    subcommand_precedence_over_arg = true
 )]
 pub struct Cli {
     #[command(flatten)]
     pub connect: ConnectArgs,
 
-    /// Destination: [USER@]HOST
+    /// Destination: [USER@]HOST; required unless the profile config provides it
     #[arg(value_name = "[USER@]HOST")]
-    pub destination: String,
+    pub destination: Option<String>,
 
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -38,9 +39,9 @@ pub struct ConnectArgs {
     #[arg(short = 'J', long, value_name = "DESTINATION")]
     pub jump: Option<JumpHosts>,
 
-    /// SSH port
-    #[arg(short, long, value_name = "PORT", default_value_t = 22)]
-    pub port: u16,
+    /// SSH port (default: 22)
+    #[arg(short, long, value_name = "PORT")]
+    pub port: Option<u16>,
 
     /// Login name; overrides USER in USER@HOST
     #[arg(short = 'l', long, value_name = "LOGIN_NAME")]
@@ -63,6 +64,9 @@ pub enum Command {
 
     /// Keep the connection alive with a client-fed remote watchdog
     Watchdog(WatchdogArgs),
+
+    /// Run multiple configured tasks over one connection
+    Profile(ProfileArgs),
 }
 
 #[derive(Debug, Args)]
@@ -126,6 +130,18 @@ pub struct WatchdogArgs {
     /// Number of consecutive missed heartbeats allowed
     #[arg(long, value_name = "COUNT", default_value_t = 3)]
     pub count: u32,
+}
+
+#[derive(Debug, Args)]
+pub struct ProfileArgs {
+    /// Path to the TOML profile configuration
+    #[arg(
+        short = 'c',
+        long = "config",
+        value_name = "CONFIG",
+        default_value = "config.toml"
+    )]
+    pub config: PathBuf,
 }
 
 pub fn parse_destination(destination: &str) -> Result<(Option<String>, String)> {

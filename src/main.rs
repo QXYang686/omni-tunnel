@@ -16,7 +16,7 @@ use clap::Parser;
 use tokio::io::AsyncWriteExt;
 
 use cli::{Cli, Command, parse_destination};
-use commands::{agent, exec, forward, shell, watchdog};
+use commands::{agent, exec, forward, profile, shell, watchdog};
 use runtime::Shutdown;
 use ssh::{auth, jump};
 
@@ -34,20 +34,62 @@ async fn main() -> ExitCode {
 async fn run() -> Result<u8> {
     let cli = Cli::parse();
 
-    let (dest_user, host) = parse_destination(&cli.destination)?;
-    let user = match cli.connect.login_name.as_deref() {
+    let profile_config = match &cli.command {
+        Some(Command::Profile(args)) => Some(profile::load(&args.config)?),
+        _ => None,
+    };
+
+    let cli_destination = match cli.destination.as_deref() {
+        Some(destination) => Some(parse_destination(destination)?),
+        None => None,
+    };
+    let cli_dest_user = cli_destination.as_ref().and_then(|(user, _)| user.clone());
+    let cli_dest_host = cli_destination.as_ref().map(|(_, host)| host.clone());
+
+    let config_connection = profile_config
+        .as_ref()
+        .and_then(|profile| profile.connection.as_ref());
+    let host = cli_dest_host
+        .or_else(|| config_connection.and_then(|connection| connection.host.clone()))
+        .context("no destination host: provide [USER@]HOST or connection.host in the profile")?;
+
+    let login_name = match cli.connect.login_name.as_deref() {
         Some(login_name) if !login_name.is_empty() => Some(login_name.to_owned()),
         Some(_) => bail!("login name must not be empty"),
-        None => dest_user,
+        None => None,
     };
-    let user = user
+    let user = login_name
+        .or(cli_dest_user)
+        .or_else(|| config_connection.and_then(|connection| connection.user.clone()))
         .filter(|user| !user.is_empty())
-        .context("no login name: use -l LOGIN_NAME or USER@HOST")?;
+        .context(
+            "no login name: use -l LOGIN_NAME, USER@HOST, or connection.user in the profile",
+        )?;
 
-    if cli.connect.identity_file.is_empty()
-        && cli.connect.password.is_none()
-        && !auth::agent_configured()
-    {
+    let port = cli
+        .connect
+        .port
+        .or_else(|| config_connection.and_then(|connection| connection.port))
+        .unwrap_or(22);
+    let identity_file = if cli.connect.identity_file.is_empty() {
+        config_connection
+            .map(|connection| connection.identity_file.clone())
+            .unwrap_or_default()
+    } else {
+        cli.connect.identity_file.clone()
+    };
+    let password = cli
+        .connect
+        .password
+        .clone()
+        .or_else(|| config_connection.and_then(|connection| connection.password.clone()));
+    let jump = cli
+        .connect
+        .jump
+        .clone()
+        .or_else(|| config_connection.and_then(|connection| connection.jump.clone()));
+
+    if identity_file.is_empty() && password.is_none() && !auth::agent_configured() {
         bail!(
             "at least one of -i IDENTITY_FILE, --password PASSWORD, or an SSH agent (SSH_AUTH_SOCK) is required"
         );
@@ -55,20 +97,14 @@ async fn run() -> Result<u8> {
 
     let connection = jump::connect_target(
         &host,
-        cli.connect.port,
+        port,
         &user,
-        cli.connect.jump.as_ref(),
-        &cli.connect.identity_file,
-        cli.connect.password.as_deref(),
+        jump.as_ref(),
+        &identity_file,
+        password.as_deref(),
     )
     .await?;
-    auth::authenticate(
-        &connection,
-        &user,
-        &cli.connect.identity_file,
-        cli.connect.password.as_deref(),
-    )
-    .await?;
+    auth::authenticate(&connection, &user, &identity_file, password.as_deref()).await?;
 
     let result = match cli.command {
         None => {
@@ -135,6 +171,10 @@ async fn run() -> Result<u8> {
                 shutdown.signal(),
             );
             runtime::run_single(connection.clone(), shutdown, task).await
+        }
+        Some(Command::Profile(_)) => {
+            let profile = profile_config.context("profile configuration was not loaded")?;
+            profile::run(connection.clone(), profile.tasks, user).await
         }
     };
 
