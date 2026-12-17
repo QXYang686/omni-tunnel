@@ -8,8 +8,9 @@ use tokio::task::JoinSet;
 
 use crate::proxy;
 use crate::runtime::ShutdownSignal;
-use crate::spec::{ForwardRule, ForwardSpec, ProxyForwardSpec};
+use crate::spec::{ForwardRule, ForwardSpec, ProxyForwardSpec, WebForwardSpec};
 use crate::ssh::Connection;
+use crate::web;
 
 enum PendingLocal {
     Fixed {
@@ -21,6 +22,11 @@ enum PendingLocal {
         stream: TcpStream,
         peer: SocketAddr,
         spec: ProxyForwardSpec,
+    },
+    Web {
+        stream: TcpStream,
+        peer: SocketAddr,
+        spec: WebForwardSpec,
     },
 }
 
@@ -40,6 +46,7 @@ pub async fn run(
         let (bind_address, bind_port) = match &rule {
             ForwardRule::Tcp(spec) => (spec.bind_address.as_str(), spec.bind_port),
             ForwardRule::Proxy(proxy) => (proxy.bind_address.as_str(), proxy.bind_port),
+            ForwardRule::Web(spec) => (spec.bind_address.as_str(), spec.bind_port),
         };
         let listener = TcpListener::bind((bind_address, bind_port))
             .await
@@ -94,6 +101,31 @@ pub async fn run(
                     while let Ok((stream, peer)) = listener.accept().await {
                         if tx
                             .send(PendingLocal::Proxy {
+                                stream,
+                                peer,
+                                spec: target.clone(),
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }));
+            }
+            ForwardRule::Web(spec) => {
+                stderr
+                    .write_all(
+                        format!("listening web forward on {local_address} (local -> remote)\n")
+                            .as_bytes(),
+                    )
+                    .await?;
+
+                let tx = pending_tx.clone();
+                let target = spec;
+                listener_tasks.push(tokio::spawn(async move {
+                    while let Ok((stream, peer)) = listener.accept().await {
+                        if tx
+                            .send(PendingLocal::Web {
                                 stream,
                                 peer,
                                 spec: target.clone(),
@@ -179,6 +211,27 @@ pub async fn run(
                     )
                     .await?;
             }
+            ForwardRule::Web(spec) => {
+                connection.add_remote_web(spec.clone());
+                connection
+                    .tcpip_forward(&spec.bind_address, spec.bind_port)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "failed to request remote web forward {}:{}",
+                            spec.bind_address, spec.bind_port
+                        )
+                    })?;
+                stderr
+                    .write_all(
+                        format!(
+                            "listening web forward on remote {}:{} (remote -> local)\n",
+                            spec.bind_address, spec.bind_port
+                        )
+                        .as_bytes(),
+                    )
+                    .await?;
+            }
         }
     }
 
@@ -214,6 +267,12 @@ pub async fn run(
                         let connection = connection.clone();
                         pump_tasks.spawn(async move {
                             let _ = serve_local_proxy(connection, stream, peer, spec).await;
+                        });
+                    }
+                    PendingLocal::Web { stream, peer, spec } => {
+                        let connection = connection.clone();
+                        pump_tasks.spawn(async move {
+                            let _ = serve_local_web(connection, stream, peer, spec).await;
                         });
                     }
                 }
@@ -263,4 +322,33 @@ async fn serve_local_proxy(
             Err(err)
         }
     }
+}
+
+async fn serve_local_web(
+    connection: Connection,
+    stream: TcpStream,
+    peer: SocketAddr,
+    spec: WebForwardSpec,
+) -> Result<()> {
+    let mut stream = BufStream::new(stream);
+    let sniffed = tokio::time::timeout(web::HANDSHAKE_TIMEOUT, web::read_request(&mut stream))
+        .await
+        .context("web request timed out")??;
+
+    let mut channel_stream = connection
+        .open_direct_tcpip_channel(
+            &sniffed.host,
+            spec.bind_port,
+            &peer.ip().to_string(),
+            peer.port(),
+        )
+        .await?
+        .into_stream();
+    channel_stream
+        .write_all(&sniffed.prefix)
+        .await
+        .context("failed to forward initial web bytes")?;
+    channel_stream.flush().await?;
+    let _ = tokio::io::copy_bidirectional(&mut stream, &mut channel_stream).await;
+    Ok(())
 }

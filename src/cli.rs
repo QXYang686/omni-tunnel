@@ -108,11 +108,11 @@ pub struct AgentArgs {
         .args(["local", "remote"])
 ))]
 pub struct ForwardArgs {
-    /// Local forward: [bind:]port:host:hostport | socks5://[bind:]port | http://[bind:]port
+    /// Local forward: [bind:]port:host:hostport | socks5://[bind:]port | http://[bind:]port | web://[bind:]port
     #[arg(short = 'L', long = "local", value_name = "LOCAL")]
     pub local: Vec<ForwardRule>,
 
-    /// Remote forward: [bind:]port:host:hostport | socks5://[bind:]port | http://[bind:]port
+    /// Remote forward: [bind:]port:host:hostport | socks5://[bind:]port | http://[bind:]port | web://[bind:]port
     #[arg(short = 'R', long = "remote", value_name = "REMOTE")]
     pub remote: Vec<ForwardRule>,
 }

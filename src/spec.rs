@@ -104,9 +104,40 @@ impl fmt::Display for ProxyForwardSpec {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebForwardSpec {
+    pub bind_address: String,
+    pub bind_port: u16,
+}
+
+impl WebForwardSpec {
+    fn parse(value: &str) -> std::result::Result<Self, String> {
+        let (bind_address, bind_port) = parse_bind(value)?;
+        if bind_port == 0 {
+            return Err("web forwards require a non-zero port".to_owned());
+        }
+        Ok(Self {
+            bind_address,
+            bind_port,
+        })
+    }
+}
+
+impl fmt::Display for WebForwardSpec {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "web://{}:{}",
+            format_address(&self.bind_address),
+            self.bind_port
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForwardRule {
     Tcp(ForwardSpec),
     Proxy(ProxyForwardSpec),
+    Web(WebForwardSpec),
 }
 
 impl FromStr for ForwardRule {
@@ -125,8 +156,11 @@ impl FromStr for ForwardRule {
                 rest,
             )?));
         }
+        if let Some(rest) = value.strip_prefix("web://") {
+            return Ok(Self::Web(WebForwardSpec::parse(rest)?));
+        }
         if value.contains("://") {
-            return Err("unsupported proxy protocol; expected socks5:// or http://".to_owned());
+            return Err("unsupported protocol; expected socks5://, http://, or web://".to_owned());
         }
         ForwardSpec::from_str(value).map(Self::Tcp)
     }
@@ -137,6 +171,7 @@ impl fmt::Display for ForwardRule {
         match self {
             Self::Tcp(spec) => spec.fmt(formatter),
             Self::Proxy(spec) => spec.fmt(formatter),
+            Self::Web(spec) => spec.fmt(formatter),
         }
     }
 }
@@ -245,6 +280,27 @@ pub fn find_remote_proxy(
     connected_address: &str,
     connected_port: u32,
 ) -> Option<ProxyForwardSpec> {
+    if let Some(rule) = rules.iter().find(|rule| {
+        u32::from(rule.bind_port) == connected_port && rule.bind_address == connected_address
+    }) {
+        return Some(rule.clone());
+    }
+
+    let mut matches = rules
+        .iter()
+        .filter(|rule| u32::from(rule.bind_port) == connected_port);
+    let rule = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(rule.clone())
+}
+
+pub fn find_remote_web(
+    rules: &[WebForwardSpec],
+    connected_address: &str,
+    connected_port: u32,
+) -> Option<WebForwardSpec> {
     if let Some(rule) = rules.iter().find(|rule| {
         u32::from(rule.bind_port) == connected_port && rule.bind_address == connected_address
     }) {

@@ -7,6 +7,7 @@ mod spec;
 mod ssh;
 mod stdio;
 mod terminal;
+mod web;
 
 use std::process::ExitCode;
 
