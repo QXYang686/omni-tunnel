@@ -1,10 +1,17 @@
 use anyhow::{Context, Result};
 
 use super::channel::run_channel;
+use crate::runtime::ShutdownSignal;
 use crate::ssh::Connection;
+use crate::stdio::IoStreams;
 
 /// Run a command through an SSH exec request and return its exit code.
-pub async fn run(connection: &Connection, command: &str) -> Result<u8> {
+pub async fn run(
+    connection: Connection,
+    command: String,
+    io: IoStreams,
+    shutdown: ShutdownSignal,
+) -> Result<u8> {
     let channel = connection
         .open_session_channel()
         .await
@@ -15,5 +22,10 @@ pub async fn run(connection: &Connection, command: &str) -> Result<u8> {
         .context("failed to request remote command")?;
 
     let (reader, writer) = channel.split();
-    run_channel(reader, writer, false).await
+    let IoStreams {
+        stdin,
+        stdout,
+        stderr,
+    } = io;
+    run_channel(reader, writer, stdin, stdout, stderr, None, shutdown).await
 }

@@ -1,10 +1,11 @@
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use russh::client;
 use russh::keys::PublicKeyOrCertificate;
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::spec::{ForwardSpec, find_remote_target};
 
@@ -18,13 +19,13 @@ struct Client {
 
 struct ClientState {
     agent_forwarder: OnceLock<Arc<agent::AgentForwarder>>,
-    remote_forwards: Mutex<Vec<ForwardSpec>>,
+    remote_forwards: StdMutex<Vec<ForwardSpec>>,
 }
 
 fn new_client_state() -> Arc<ClientState> {
     Arc::new(ClientState {
         agent_forwarder: OnceLock::new(),
-        remote_forwards: Mutex::new(Vec::new()),
+        remote_forwards: StdMutex::new(Vec::new()),
     })
 }
 
@@ -93,9 +94,10 @@ impl client::Handler for Client {
     }
 }
 
+#[derive(Clone)]
 /// A connected SSH client that has not authenticated yet.
 pub struct Connection {
-    handle: client::Handle<Client>,
+    handle: Arc<AsyncMutex<client::Handle<Client>>>,
     host: String,
     port: u16,
     state: Arc<ClientState>,
@@ -115,7 +117,7 @@ impl Connection {
             .with_context(|| format!("failed to connect to {host}:{port}"))?;
 
         Ok(Self {
-            handle,
+            handle: Arc::new(AsyncMutex::new(handle)),
             host: host.to_owned(),
             port,
             state,
@@ -137,7 +139,7 @@ impl Connection {
             .with_context(|| format!("failed to connect to {host}:{port} through jump host"))?;
 
         Ok(Self {
-            handle,
+            handle: Arc::new(AsyncMutex::new(handle)),
             host: host.to_owned(),
             port,
             state,
@@ -164,6 +166,10 @@ impl Connection {
         let _ = self.state.agent_forwarder.set(Arc::new(forwarder));
     }
 
+    pub(crate) fn endpoint(&self) -> (&str, u16) {
+        (&self.host, self.port)
+    }
+
     pub(crate) fn add_remote_forward(&self, rule: ForwardSpec) {
         if let Ok(mut rules) = self.state.remote_forwards.lock() {
             rules.push(rule);
@@ -171,7 +177,8 @@ impl Connection {
     }
 
     pub(crate) async fn open_session_channel(&self) -> Result<russh::Channel<russh::client::Msg>> {
-        self.handle
+        let handle = self.handle.lock().await;
+        handle
             .channel_open_session()
             .await
             .context("failed to open session channel")
@@ -184,7 +191,8 @@ impl Connection {
         originator_address: &str,
         originator_port: u16,
     ) -> Result<russh::Channel<russh::client::Msg>> {
-        self.handle
+        let handle = self.handle.lock().await;
+        handle
             .channel_open_direct_tcpip(
                 host.to_owned(),
                 u32::from(port),
@@ -196,48 +204,32 @@ impl Connection {
     }
 
     pub(crate) async fn tcpip_forward(&self, address: &str, port: u16) -> Result<u32> {
-        self.handle
+        let handle = self.handle.lock().await;
+        handle
             .tcpip_forward(address.to_owned(), u32::from(port))
             .await
             .with_context(|| format!("failed to request remote forward {address}:{port}"))
     }
 
-    /// Keep the connection open without opening any channels until Ctrl-C or
-    /// the server closes it.
-    pub async fn hold(&self, user: &str) -> Result<()> {
-        eprintln!(
-            "connected to {user}@{}:{} (press Ctrl-C to exit)",
-            self.host, self.port
-        );
-
-        self.wait_until_closed().await
-    }
-
-    pub(crate) async fn wait_until_closed(&self) -> Result<()> {
+    pub(crate) async fn wait_closed(&self) -> Result<()> {
         loop {
-            tokio::select! {
-                result = tokio::signal::ctrl_c() => {
-                    result.context("failed to listen for Ctrl-C")?;
-                    break;
-                }
-                _ = tokio::time::sleep(Duration::from_millis(200)) => {
-                    if self.handle.is_closed() {
-                        bail!("connection closed by {}:{}", self.host, self.port);
-                    }
-                }
+            if self.handle.lock().await.is_closed() {
+                bail!("connection closed by {}:{}", self.host, self.port);
             }
+            tokio::time::sleep(Duration::from_millis(200)).await;
         }
-
-        Ok(())
     }
 
     pub async fn disconnect(&self) {
-        self.handle
+        let handle = self.handle.lock().await;
+        handle
             .disconnect(russh::Disconnect::ByApplication, "", "en")
             .await
             .ok();
+        drop(handle);
         for jump in &self.jumps {
-            jump.handle
+            let handle = jump.handle.lock().await;
+            handle
                 .disconnect(russh::Disconnect::ByApplication, "", "en")
                 .await
                 .ok();

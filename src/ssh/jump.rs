@@ -22,11 +22,11 @@ pub async fn connect_target(
     if let Some(jumps) = jumps {
         for (index, spec) in jumps.hops.iter().enumerate() {
             let user = spec.user.as_deref().unwrap_or(target_user);
-            let mut hop = match incoming_stream.take() {
+            let hop = match incoming_stream.take() {
                 Some(stream) => Connection::connect_stream(stream, &spec.host, spec.port).await?,
                 None => Connection::connect(&spec.host, spec.port).await?,
             };
-            auth::authenticate(&mut hop, user, identity_files, password).await?;
+            auth::authenticate(&hop, user, identity_files, password).await?;
 
             let (next_host, next_port) = match jumps.hops.get(index + 1) {
                 Some(next) => (next.host.as_str(), next.port),

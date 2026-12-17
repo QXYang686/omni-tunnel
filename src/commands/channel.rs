@@ -1,8 +1,8 @@
 use anyhow::{Context, Result, bail};
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::terminal::resize_events;
+use crate::runtime::ShutdownSignal;
 
 pub(super) enum WriterEvent {
     Data(Vec<u8>),
@@ -10,24 +10,28 @@ pub(super) enum WriterEvent {
     Resize { cols: u32, rows: u32 },
 }
 
-pub(super) async fn run_channel<S>(
+pub(super) async fn run_channel<S, I, O, E>(
     mut reader: ChannelReadHalf,
     writer: ChannelWriteHalf<S>,
-    send_resizes: bool,
+    mut stdin: I,
+    mut stdout: O,
+    mut stderr: E,
+    resizes: Option<tokio::sync::mpsc::UnboundedReceiver<(u32, u32)>>,
+    mut shutdown: ShutdownSignal,
 ) -> Result<u8>
 where
     S: From<(russh::ChannelId, ChannelMsg)> + Send + Sync + 'static,
+    I: AsyncRead + Unpin + Send + 'static,
+    O: AsyncWrite + Unpin,
+    E: AsyncWrite + Unpin,
 {
     let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel::<WriterEvent>();
 
     let stdin_tx = events_tx.clone();
-    std::thread::spawn(move || {
-        use std::io::Read;
-
-        let mut stdin = std::io::stdin().lock();
+    let stdin_task = tokio::spawn(async move {
         let mut buf = [0u8; 8192];
         loop {
-            match stdin.read(&mut buf) {
+            match stdin.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     if stdin_tx.send(WriterEvent::Data(buf[..n].to_vec())).is_err() {
@@ -39,20 +43,16 @@ where
         let _ = stdin_tx.send(WriterEvent::Eof);
     });
 
-    let resize_task = if send_resizes {
-        resize_events().map(|mut resize_rx| {
-            let events = events_tx.clone();
-            tokio::spawn(async move {
-                while let Some((cols, rows)) = resize_rx.recv().await {
-                    if events.send(WriterEvent::Resize { cols, rows }).is_err() {
-                        break;
-                    }
+    let resize_task = resizes.map(|mut resize_rx| {
+        let events = events_tx.clone();
+        tokio::spawn(async move {
+            while let Some((cols, rows)) = resize_rx.recv().await {
+                if events.send(WriterEvent::Resize { cols, rows }).is_err() {
+                    break;
                 }
-            })
+            }
         })
-    } else {
-        None
-    };
+    });
     drop(events_tx);
 
     let writer_task = tokio::spawn(async move {
@@ -77,38 +77,48 @@ where
         }
     });
 
-    let mut stdout = tokio::io::stdout();
-    let mut stderr = tokio::io::stderr();
     let mut exit_status = None;
     let mut exit_signal = false;
+    let mut cancelled = false;
 
     let pump_result: Result<()> = async {
-        while let Some(msg) = reader.wait().await {
-            match msg {
-                ChannelMsg::Data { data } => {
-                    stdout
-                        .write_all(&data)
-                        .await
-                        .context("failed to write remote stdout")?;
-                    stdout.flush().await.context("failed to flush stdout")?;
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => {
+                    cancelled = true;
+                    break;
                 }
-                ChannelMsg::ExtendedData { data, ext: 1 } => {
-                    stderr
-                        .write_all(&data)
-                        .await
-                        .context("failed to write remote stderr")?;
-                    stderr.flush().await.context("failed to flush stderr")?;
+                message = reader.wait() => {
+                    let Some(msg) = message else {
+                        break;
+                    };
+                    match msg {
+                        ChannelMsg::Data { data } => {
+                            stdout
+                                .write_all(&data)
+                                .await
+                                .context("failed to write remote stdout")?;
+                            stdout.flush().await.context("failed to flush stdout")?;
+                        }
+                        ChannelMsg::ExtendedData { data, ext: 1 } => {
+                            stderr
+                                .write_all(&data)
+                                .await
+                                .context("failed to write remote stderr")?;
+                            stderr.flush().await.context("failed to flush stderr")?;
+                        }
+                        ChannelMsg::ExitStatus {
+                            exit_status: status,
+                        } => {
+                            exit_status = Some(status);
+                        }
+                        ChannelMsg::ExitSignal { .. } => {
+                            exit_signal = true;
+                        }
+                        ChannelMsg::Close => break,
+                        _ => {}
+                    }
                 }
-                ChannelMsg::ExitStatus {
-                    exit_status: status,
-                } => {
-                    exit_status = Some(status);
-                }
-                ChannelMsg::ExitSignal { .. } => {
-                    exit_signal = true;
-                }
-                ChannelMsg::Close => break,
-                _ => {}
             }
         }
         Ok(())
@@ -116,10 +126,15 @@ where
     .await;
 
     writer_task.abort();
+    stdin_task.abort();
     if let Some(task) = resize_task {
         task.abort();
     }
     pump_result?;
+
+    if cancelled {
+        return Ok(0);
+    }
 
     if let Some(status) = exit_status {
         return Ok((status & 0xff) as u8);

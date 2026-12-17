@@ -2,7 +2,9 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use russh::ChannelMsg;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 
+use crate::runtime::ShutdownSignal;
 use crate::ssh::Connection;
 use crate::ssh::agent::AgentForwarder;
 
@@ -11,12 +13,14 @@ const AGENT_SETUP_COMMAND: &str = r#"ln -sfn "$SSH_AUTH_SOCK" "$HOME/.ssh/agent.
 /// Forward ssh-agent requests and link the remote agent socket to
 /// `~/.ssh/agent.sock`, then keep the connection alive.
 pub async fn run(
-    connection: &Connection,
-    identity_files: &[PathBuf],
+    connection: Connection,
+    identity_files: Vec<PathBuf>,
     use_local_agent: bool,
-    user: &str,
+    user: String,
+    mut stderr: impl AsyncWrite + Unpin + Send + 'static,
+    mut shutdown: ShutdownSignal,
 ) -> Result<u8> {
-    let forwarder = AgentForwarder::load(identity_files, use_local_agent)?;
+    let forwarder = AgentForwarder::load(&identity_files, use_local_agent)?;
     connection.set_agent_forwarder(forwarder);
 
     let mut channel = connection
@@ -34,7 +38,13 @@ pub async fn run(
     wait_for_agent_setup(&mut channel).await?;
     drop(channel);
 
-    connection.hold(user).await?;
+    let (host, port) = connection.endpoint();
+    stderr
+        .write_all(format!("connected to {user}@{host}:{port} (press Ctrl-C to exit)\n").as_bytes())
+        .await?;
+    stderr.flush().await?;
+
+    shutdown.cancelled().await;
     Ok(0)
 }
 

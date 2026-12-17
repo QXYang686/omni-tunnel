@@ -1,9 +1,11 @@
 use std::net::SocketAddr;
 
 use anyhow::{Context, Result};
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
+use crate::runtime::ShutdownSignal;
 use crate::spec::ForwardSpec;
 use crate::ssh::Connection;
 
@@ -16,24 +18,31 @@ struct PendingLocal {
 /// Start all local and remote forwards and keep running until Ctrl-C or the
 /// connection closes.
 pub async fn run(
-    connection: &Connection,
-    local: &[ForwardSpec],
-    remote: &[ForwardSpec],
+    connection: Connection,
+    local: Vec<ForwardSpec>,
+    remote: Vec<ForwardSpec>,
+    mut stderr: impl AsyncWrite + Unpin + Send + 'static,
+    mut shutdown: ShutdownSignal,
 ) -> Result<u8> {
     let (pending_tx, mut pending_rx) = mpsc::unbounded_channel::<PendingLocal>();
     let mut listener_tasks = Vec::new();
 
-    for spec in local {
+    for spec in &local {
         let listener = TcpListener::bind((spec.bind_address.as_str(), spec.bind_port))
             .await
             .with_context(|| format!("failed to bind local forward {spec}"))?;
         let local_address = listener
             .local_addr()
             .context("failed to read local forward address")?;
-        eprintln!(
-            "forwarding local {local_address} -> {}:{}",
-            spec.host, spec.host_port
-        );
+        stderr
+            .write_all(
+                format!(
+                    "forwarding local {local_address} -> {}:{}\n",
+                    spec.host, spec.host_port
+                )
+                .as_bytes(),
+            )
+            .await?;
 
         let tx = pending_tx.clone();
         let target = spec.clone();
@@ -54,7 +63,7 @@ pub async fn run(
     }
     drop(pending_tx);
 
-    for spec in remote {
+    for spec in &remote {
         if spec.bind_port != 0 {
             connection.add_remote_forward(spec.clone());
         }
@@ -78,17 +87,21 @@ pub async fn run(
         } else {
             spec.bind_port
         };
-        eprintln!(
-            "forwarding remote {}:{} -> {}:{}",
-            spec.bind_address, bound_port, spec.host, spec.host_port
-        );
+        stderr
+            .write_all(
+                format!(
+                    "forwarding remote {}:{} -> {}:{}\n",
+                    spec.bind_address, bound_port, spec.host, spec.host_port
+                )
+                .as_bytes(),
+            )
+            .await?;
     }
 
-    let wait = connection.wait_until_closed();
-    tokio::pin!(wait);
-    let wait_result: Result<()> = loop {
+    let mut pump_tasks = Vec::new();
+    loop {
         tokio::select! {
-            result = &mut wait => break result,
+            _ = shutdown.cancelled() => break,
             Some(pending) = pending_rx.recv() => {
                 let channel = connection
                     .open_direct_tcpip_channel(
@@ -99,20 +112,22 @@ pub async fn run(
                     )
                     .await;
                 if let Ok(channel) = channel {
-                    tokio::spawn(async move {
+                    pump_tasks.push(tokio::spawn(async move {
                         let mut stream = pending.stream;
                         let mut channel_stream = channel.into_stream();
                         let _ =
                             tokio::io::copy_bidirectional(&mut stream, &mut channel_stream).await;
-                    });
+                    }));
                 }
             }
         }
-    };
+    }
 
     for task in listener_tasks {
         task.abort();
     }
-    wait_result?;
+    for task in pump_tasks {
+        task.abort();
+    }
     Ok(0)
 }

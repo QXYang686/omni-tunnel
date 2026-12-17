@@ -1,16 +1,20 @@
 mod cli;
 mod commands;
+mod runtime;
 mod spec;
 mod ssh;
+mod stdio;
 mod terminal;
 
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
+use tokio::io::AsyncWriteExt;
 
 use cli::{Cli, Command, parse_destination};
 use commands::{agent, exec, forward, shell, watchdog};
+use runtime::Shutdown;
 use ssh::{auth, jump};
 
 #[tokio::main]
@@ -46,7 +50,7 @@ async fn run() -> Result<u8> {
         );
     }
 
-    let mut connection = jump::connect_target(
+    let connection = jump::connect_target(
         &host,
         cli.connect.port,
         &user,
@@ -56,7 +60,7 @@ async fn run() -> Result<u8> {
     )
     .await?;
     auth::authenticate(
-        &mut connection,
+        &connection,
         &user,
         &cli.connect.identity_file,
         cli.connect.password.as_deref(),
@@ -64,15 +68,70 @@ async fn run() -> Result<u8> {
     .await?;
 
     let result = match cli.command {
-        None => connection.hold(&user).await.map(|()| 0),
-        Some(Command::Exec(args)) => exec::run(&connection, &args.command_string()).await,
-        Some(Command::Shell) => shell::run(&connection).await,
-        Some(Command::Agent(args)) => {
-            agent::run(&connection, &args.identity_file, args.agent, &user).await
+        None => {
+            let mut stderr = tokio::io::stderr();
+            let (host, port) = connection.endpoint();
+            stderr
+                .write_all(
+                    format!("connected to {user}@{host}:{port} (press Ctrl-C to exit)\n")
+                        .as_bytes(),
+                )
+                .await?;
+            stderr.flush().await?;
+            runtime::run_idle(&connection).await
         }
-        Some(Command::Forward(args)) => forward::run(&connection, &args.local, &args.remote).await,
+        Some(Command::Exec(args)) => {
+            let shutdown = Shutdown::new();
+            let task = exec::run(
+                connection.clone(),
+                args.command_string(),
+                stdio::IoStreams::stdio(),
+                shutdown.signal(),
+            );
+            runtime::run_single(connection.clone(), shutdown, task).await
+        }
+        Some(Command::Shell) => {
+            let shutdown = Shutdown::new();
+            let task = shell::run(
+                connection.clone(),
+                stdio::IoStreams::stdio(),
+                Some(terminal::Console),
+                shutdown.signal(),
+            );
+            runtime::run_single(connection.clone(), shutdown, task).await
+        }
+        Some(Command::Agent(args)) => {
+            let shutdown = Shutdown::new();
+            let task = agent::run(
+                connection.clone(),
+                args.identity_file,
+                args.agent,
+                user,
+                tokio::io::stderr(),
+                shutdown.signal(),
+            );
+            runtime::run_single(connection.clone(), shutdown, task).await
+        }
+        Some(Command::Forward(args)) => {
+            let shutdown = Shutdown::new();
+            let task = forward::run(
+                connection.clone(),
+                args.local,
+                args.remote,
+                tokio::io::stderr(),
+                shutdown.signal(),
+            );
+            runtime::run_single(connection.clone(), shutdown, task).await
+        }
         Some(Command::Watchdog(args)) => {
-            watchdog::run(&connection, args.interval.get(), args.count).await
+            let shutdown = Shutdown::new();
+            let task = watchdog::run(
+                connection.clone(),
+                args.interval.get(),
+                args.count,
+                shutdown.signal(),
+            );
+            runtime::run_single(connection.clone(), shutdown, task).await
         }
     };
 

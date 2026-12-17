@@ -3,10 +3,16 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use russh::ChannelMsg;
 
+use crate::runtime::ShutdownSignal;
 use crate::ssh::Connection;
 
 /// Feed the remote watchdog until Ctrl-C, connection loss, or watchdog exit.
-pub async fn run(connection: &Connection, interval: u64, count: u32) -> Result<u8> {
+pub async fn run(
+    connection: Connection,
+    interval: u64,
+    count: u32,
+    mut shutdown: ShutdownSignal,
+) -> Result<u8> {
     let channel = connection
         .open_session_channel()
         .await
@@ -30,11 +36,9 @@ pub async fn run(connection: &Connection, interval: u64, count: u32) -> Result<u
     });
 
     let mut errors = Vec::new();
-    let wait = connection.wait_until_closed();
-    tokio::pin!(wait);
     let result: Result<()> = loop {
         tokio::select! {
-            result = &mut wait => break result,
+            _ = shutdown.cancelled() => break Ok(()),
             message = reader.wait() => match message {
                 Some(ChannelMsg::ExtendedData { data, ext: 1 }) => {
                     errors.extend_from_slice(&data);

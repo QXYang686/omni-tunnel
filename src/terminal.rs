@@ -39,6 +39,24 @@ pub fn resize_events() -> Option<tokio::sync::mpsc::UnboundedReceiver<(u32, u32)
     None
 }
 
+/// Local console used by the CLI's interactive shell.
+#[derive(Clone, Copy)]
+pub struct Console;
+
+impl Console {
+    pub fn size(&self) -> (u32, u32) {
+        terminal_size()
+    }
+
+    pub fn enable_raw(&self) -> Result<Option<RawTerminal>> {
+        RawTerminal::enable()
+    }
+
+    pub fn resize_events(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<(u32, u32)>> {
+        resize_events()
+    }
+}
+
 #[cfg(unix)]
 pub struct RawTerminal {
     original: libc::termios,
