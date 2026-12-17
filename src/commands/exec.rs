@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 
-use super::channel::run_channel;
 use crate::runtime::ShutdownSignal;
+use crate::session::run_channel;
 use crate::ssh::Connection;
 use crate::stdio::IoStreams;
 

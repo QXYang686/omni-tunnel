@@ -4,13 +4,13 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::runtime::ShutdownSignal;
 
-pub(super) enum WriterEvent {
+enum WriterEvent {
     Data(Vec<u8>),
     Eof,
     Resize { cols: u32, rows: u32 },
 }
 
-pub(super) async fn run_channel<S, I, O, E>(
+pub(crate) async fn run_channel<S, I, O, E>(
     mut reader: ChannelReadHalf,
     writer: ChannelWriteHalf<S>,
     mut stdin: I,

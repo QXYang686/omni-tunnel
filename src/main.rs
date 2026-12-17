@@ -1,6 +1,7 @@
 mod cli;
 mod commands;
 mod runtime;
+mod session;
 mod spec;
 mod ssh;
 mod stdio;
