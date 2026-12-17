@@ -118,6 +118,9 @@ for TARGET in "${TARGETS[@]}"; do
     if [ -f README.md ]; then
         cp README.md "$STAGE/$NAME/README.md"
     fi
+    if [ -f config.example.toml ]; then
+        cp config.example.toml "$STAGE/$NAME/config.example.toml"
+    fi
 
     ARCHIVE="$NAME.$FORMAT"
     if [ "$FORMAT" = "zip" ]; then
