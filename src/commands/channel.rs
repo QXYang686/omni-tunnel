@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
 use tokio::io::AsyncWriteExt;
 
-use super::terminal::spawn_resize_listener;
+use crate::terminal::resize_events;
 
 pub(super) enum WriterEvent {
     Data(Vec<u8>),
@@ -40,7 +40,16 @@ where
     });
 
     let resize_task = if send_resizes {
-        spawn_resize_listener(events_tx.clone())
+        resize_events().map(|mut resize_rx| {
+            let events = events_tx.clone();
+            tokio::spawn(async move {
+                while let Some((cols, rows)) = resize_rx.recv().await {
+                    if events.send(WriterEvent::Resize { cols, rows }).is_err() {
+                        break;
+                    }
+                }
+            })
+        })
     } else {
         None
     };

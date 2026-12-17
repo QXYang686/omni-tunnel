@@ -4,8 +4,7 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use clap::{ArgGroup, Args, Parser, Subcommand};
 
-use crate::ssh::forward::ForwardSpec;
-use crate::ssh::jump::JumpHosts;
+use crate::spec::{ForwardSpec, JumpHosts};
 
 #[derive(Debug, Parser)]
 #[command(

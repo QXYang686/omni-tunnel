@@ -1,13 +1,12 @@
 use anyhow::{Context, Result};
 
-use super::Connection;
 use super::channel::run_channel;
+use crate::ssh::Connection;
 
 /// Run a command through an SSH exec request and return its exit code.
 pub async fn run(connection: &Connection, command: &str) -> Result<u8> {
     let channel = connection
-        .handle
-        .channel_open_session()
+        .open_session_channel()
         .await
         .context("failed to open session channel")?;
     channel

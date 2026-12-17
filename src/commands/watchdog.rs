@@ -3,13 +3,12 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use russh::ChannelMsg;
 
-use super::Connection;
+use crate::ssh::Connection;
 
 /// Feed the remote watchdog until Ctrl-C, connection loss, or watchdog exit.
 pub async fn run(connection: &Connection, interval: u64, count: u32) -> Result<u8> {
     let channel = connection
-        .handle
-        .channel_open_session()
+        .open_session_channel()
         .await
         .context("failed to open session channel")?;
     channel

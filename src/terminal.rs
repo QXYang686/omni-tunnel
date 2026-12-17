@@ -1,9 +1,7 @@
 use anyhow::{Context, Result};
 
-use super::channel::WriterEvent;
-
 #[cfg(unix)]
-pub(super) fn terminal_size() -> (u32, u32) {
+pub fn terminal_size() -> (u32, u32) {
     for fd in [libc::STDOUT_FILENO, libc::STDIN_FILENO] {
         let mut size: libc::winsize = unsafe { std::mem::zeroed() };
         let ok = unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut size) } == 0;
@@ -15,42 +13,40 @@ pub(super) fn terminal_size() -> (u32, u32) {
 }
 
 #[cfg(not(unix))]
-pub(super) fn terminal_size() -> (u32, u32) {
+pub fn terminal_size() -> (u32, u32) {
     (80, 24)
 }
 
 #[cfg(unix)]
-pub(super) fn spawn_resize_listener(
-    events: tokio::sync::mpsc::UnboundedSender<WriterEvent>,
-) -> Option<tokio::task::JoinHandle<()>> {
+pub fn resize_events() -> Option<tokio::sync::mpsc::UnboundedReceiver<(u32, u32)>> {
     use tokio::signal::unix::{SignalKind, signal};
 
     let mut resized = signal(SignalKind::window_change()).ok()?;
-    Some(tokio::spawn(async move {
+    let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
         while resized.recv().await.is_some() {
             let (cols, rows) = terminal_size();
-            if events.send(WriterEvent::Resize { cols, rows }).is_err() {
+            if events.send((cols, rows)).is_err() {
                 break;
             }
         }
-    }))
+    });
+    Some(receiver)
 }
 
 #[cfg(not(unix))]
-pub(super) fn spawn_resize_listener(
-    _events: tokio::sync::mpsc::UnboundedSender<WriterEvent>,
-) -> Option<tokio::task::JoinHandle<()>> {
+pub fn resize_events() -> Option<tokio::sync::mpsc::UnboundedReceiver<(u32, u32)>> {
     None
 }
 
 #[cfg(unix)]
-pub(super) struct RawTerminal {
+pub struct RawTerminal {
     original: libc::termios,
 }
 
 #[cfg(unix)]
 impl RawTerminal {
-    pub(super) fn enable() -> Result<Option<Self>> {
+    pub fn enable() -> Result<Option<Self>> {
         if unsafe { libc::isatty(libc::STDIN_FILENO) } != 1 {
             return Ok(None);
         }
@@ -82,11 +78,11 @@ impl Drop for RawTerminal {
 }
 
 #[cfg(not(unix))]
-pub(super) struct RawTerminal;
+pub struct RawTerminal;
 
 #[cfg(not(unix))]
 impl RawTerminal {
-    pub(super) fn enable() -> Result<Option<Self>> {
+    pub fn enable() -> Result<Option<Self>> {
         Ok(None)
     }
 }

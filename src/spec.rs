@@ -1,12 +1,5 @@
 use std::fmt;
-use std::net::SocketAddr;
 use std::str::FromStr;
-
-use anyhow::{Context, Result};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
-
-use super::Connection;
 
 /// A `[bind_address:]port:host:hostport` forwarding rule.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,7 +104,7 @@ fn unbracket(address: &str) -> std::result::Result<&str, String> {
     Ok(address)
 }
 
-pub(crate) fn find_remote_target(
+pub fn find_remote_target(
     rules: &[ForwardSpec],
     connected_address: &str,
     connected_port: u32,
@@ -132,114 +125,85 @@ pub(crate) fn find_remote_target(
     Some((rule.host.clone(), rule.host_port))
 }
 
-struct PendingLocal {
-    stream: TcpStream,
-    peer: SocketAddr,
-    spec: ForwardSpec,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JumpHosts {
+    pub hops: Vec<JumpSpec>,
 }
 
-/// Start all local and remote forwards and keep running until Ctrl-C or the
-/// connection closes.
-pub async fn run(
-    connection: &Connection,
-    local: &[ForwardSpec],
-    remote: &[ForwardSpec],
-) -> Result<u8> {
-    let (pending_tx, mut pending_rx) = mpsc::unbounded_channel::<PendingLocal>();
-    let mut listener_tasks = Vec::new();
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JumpSpec {
+    pub user: Option<String>,
+    pub host: String,
+    pub port: u16,
+}
 
-    for spec in local {
-        let listener = TcpListener::bind((spec.bind_address.as_str(), spec.bind_port))
-            .await
-            .with_context(|| format!("failed to bind local forward {spec}"))?;
-        let local_address = listener
-            .local_addr()
-            .context("failed to read local forward address")?;
-        eprintln!(
-            "forwarding local {local_address} -> {}:{}",
-            spec.host, spec.host_port
-        );
+impl FromStr for JumpHosts {
+    type Err = String;
 
-        let tx = pending_tx.clone();
-        let target = spec.clone();
-        listener_tasks.push(tokio::spawn(async move {
-            while let Ok((stream, peer)) = listener.accept().await {
-                if tx
-                    .send(PendingLocal {
-                        stream,
-                        peer,
-                        spec: target.clone(),
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        }));
-    }
-    drop(pending_tx);
-
-    for spec in remote {
-        if spec.bind_port != 0 {
-            connection.add_remote_forward(spec.clone());
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        if value.is_empty() {
+            return Err("jump destination must not be empty".to_owned());
         }
 
-        let returned_port = connection
-            .handle
-            .tcpip_forward(spec.bind_address.clone(), u32::from(spec.bind_port))
-            .await
-            .with_context(|| {
-                format!(
-                    "failed to request remote forward {}:{}",
-                    spec.bind_address, spec.bind_port
-                )
-            })?;
-        let bound_port = if spec.bind_port == 0 {
-            let port =
-                u16::try_from(returned_port).context("remote forward returned an invalid port")?;
-            let mut rule = spec.clone();
-            rule.bind_port = port;
-            connection.add_remote_forward(rule);
-            port
-        } else {
-            spec.bind_port
+        let mut hops = Vec::new();
+        for part in value.split(',') {
+            if part.is_empty() {
+                return Err("jump destination must not contain an empty hop".to_owned());
+            }
+            hops.push(part.parse::<JumpSpec>()?);
+        }
+        Ok(Self { hops })
+    }
+}
+
+impl FromStr for JumpSpec {
+    type Err = String;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        let (user, rest) = match value.rsplit_once('@') {
+            Some((user, host)) => (Some(user.to_owned()), host),
+            None => (None, value),
         };
-        eprintln!(
-            "forwarding remote {}:{} -> {}:{}",
-            spec.bind_address, bound_port, spec.host, spec.host_port
-        );
+        if user.as_deref() == Some("") {
+            return Err("jump user must not be empty".to_owned());
+        }
+        let (host, port) = parse_host_port(rest)?;
+        Ok(Self { user, host, port })
+    }
+}
+
+fn parse_host_port(value: &str) -> std::result::Result<(String, u16), String> {
+    if value.is_empty() {
+        return Err("jump host must not be empty".to_owned());
     }
 
-    let wait = connection.wait_until_closed();
-    tokio::pin!(wait);
-    let wait_result: Result<()> = loop {
-        tokio::select! {
-            result = &mut wait => break result,
-            Some(pending) = pending_rx.recv() => {
-                let channel = connection
-                    .handle
-                    .channel_open_direct_tcpip(
-                        pending.spec.host.clone(),
-                        u32::from(pending.spec.host_port),
-                        pending.peer.ip().to_string(),
-                        u32::from(pending.peer.port()),
-                    )
-                    .await;
-                if let Ok(channel) = channel {
-                    tokio::spawn(async move {
-                        let mut stream = pending.stream;
-                        let mut channel_stream = channel.into_stream();
-                        let _ =
-                            tokio::io::copy_bidirectional(&mut stream, &mut channel_stream).await;
-                    });
-                }
-            }
-        }
+    let (host, port) = if let Some(rest) = value.strip_prefix('[') {
+        let Some((host, after)) = rest.split_once(']') else {
+            return Err("unclosed '[' in jump destination".to_owned());
+        };
+        let port = if after.is_empty() {
+            22
+        } else if let Some(port) = after.strip_prefix(':') {
+            parse_port(port)?
+        } else {
+            return Err("unexpected characters after ']' in jump destination".to_owned());
+        };
+        (host, port)
+    } else if value.matches(':').count() == 1 {
+        let (host, port) = value.rsplit_once(':').expect("one colon");
+        (host, parse_port(port)?)
+    } else {
+        (value, 22)
     };
 
-    for task in listener_tasks {
-        task.abort();
+    if host.is_empty() {
+        return Err("jump host must not be empty".to_owned());
     }
-    wait_result?;
-    Ok(0)
+    Ok((host.to_owned(), port))
+}
+
+fn parse_port(value: &str) -> std::result::Result<u16, String> {
+    value
+        .parse::<u16>()
+        .map_err(|_| format!("invalid jump port '{value}'"))
 }

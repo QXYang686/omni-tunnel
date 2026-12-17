@@ -1,5 +1,8 @@
 mod cli;
+mod commands;
+mod spec;
 mod ssh;
+mod terminal;
 
 use std::process::ExitCode;
 
@@ -7,7 +10,8 @@ use anyhow::{Context, Result, bail};
 use clap::Parser;
 
 use cli::{Cli, Command, parse_destination};
-use ssh::{agent, auth, exec, forward, jump, shell, watchdog};
+use commands::{agent, exec, forward, shell, watchdog};
+use ssh::{auth, jump};
 
 #[tokio::main]
 async fn main() -> ExitCode {

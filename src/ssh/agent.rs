@@ -2,14 +2,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use russh::ChannelMsg;
 use russh::keys::agent::AgentIdentity;
 use russh::keys::signature::Signer;
 use russh::keys::ssh_encoding::Encode;
 use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, load_secret_key, ssh_key};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-
-use super::Connection;
 
 const MAX_AGENT_FRAME_LEN: usize = 256 * 1024;
 const SSH_AGENT_FAILURE: u8 = 5;
@@ -19,75 +16,10 @@ const SSH_AGENTC_SIGN_REQUEST: u8 = 13;
 const SSH_AGENT_SIGN_RESPONSE: u8 = 14;
 const SSH_AGENT_RSA_SHA2_256: u32 = 2;
 const SSH_AGENT_RSA_SHA2_512: u32 = 4;
-const AGENT_SETUP_COMMAND: &str = r#"ln -sfn "$SSH_AUTH_SOCK" "$HOME/.ssh/agent.sock""#;
 
 pub struct AgentForwarder {
     private_keys: Vec<Arc<PrivateKey>>,
     use_local_agent: bool,
-}
-
-pub async fn run(
-    connection: &Connection,
-    identity_files: &[PathBuf],
-    use_local_agent: bool,
-    user: &str,
-) -> Result<u8> {
-    let forwarder = AgentForwarder::load(identity_files, use_local_agent)?;
-    connection.set_agent_forwarder(forwarder);
-
-    let mut channel = connection
-        .handle
-        .channel_open_session()
-        .await
-        .context("failed to open session channel")?;
-    channel
-        .agent_forward(true)
-        .await
-        .context("failed to request ssh-agent forwarding")?;
-    channel
-        .exec(true, AGENT_SETUP_COMMAND)
-        .await
-        .context("failed to request remote agent socket setup")?;
-    wait_for_agent_setup(&mut channel).await?;
-    drop(channel);
-
-    connection.hold(user).await?;
-    Ok(0)
-}
-
-async fn wait_for_agent_setup(channel: &mut russh::Channel<russh::client::Msg>) -> Result<()> {
-    let mut errors = Vec::new();
-    let mut exit_status = None;
-
-    loop {
-        match channel.wait().await {
-            Some(ChannelMsg::ExtendedData { data, ext: 1 }) => errors.extend_from_slice(&data),
-            Some(ChannelMsg::ExitStatus {
-                exit_status: status,
-            }) => exit_status = Some(status),
-            Some(ChannelMsg::Close) | None => break,
-            Some(_) => {}
-        }
-    }
-
-    if exit_status == Some(0) {
-        return Ok(());
-    }
-
-    let stderr = String::from_utf8_lossy(&errors);
-    let detail = stderr.trim();
-    match exit_status {
-        Some(status) if detail.is_empty() => {
-            bail!("failed to link remote agent socket to ~/.ssh/agent.sock (exit status {status})")
-        }
-        Some(status) => bail!(
-            "failed to link remote agent socket to ~/.ssh/agent.sock (exit status {status}): {detail}"
-        ),
-        None if detail.is_empty() => {
-            bail!("remote agent socket setup did not return an exit status")
-        }
-        None => bail!("remote agent socket setup did not return an exit status: {detail}"),
-    }
 }
 
 impl AgentForwarder {

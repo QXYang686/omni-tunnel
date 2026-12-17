@@ -1,92 +1,10 @@
 use std::path::PathBuf;
-use std::str::FromStr;
 
 use anyhow::Result;
 
+use crate::spec::JumpHosts;
+
 use super::{Connection, auth};
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct JumpHosts {
-    pub hops: Vec<JumpSpec>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct JumpSpec {
-    pub user: Option<String>,
-    pub host: String,
-    pub port: u16,
-}
-
-impl FromStr for JumpHosts {
-    type Err = String;
-
-    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
-        if value.is_empty() {
-            return Err("jump destination must not be empty".to_owned());
-        }
-
-        let mut hops = Vec::new();
-        for part in value.split(',') {
-            if part.is_empty() {
-                return Err("jump destination must not contain an empty hop".to_owned());
-            }
-            hops.push(part.parse::<JumpSpec>()?);
-        }
-        Ok(Self { hops })
-    }
-}
-
-impl FromStr for JumpSpec {
-    type Err = String;
-
-    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
-        let (user, rest) = match value.rsplit_once('@') {
-            Some((user, host)) => (Some(user.to_owned()), host),
-            None => (None, value),
-        };
-        if user.as_deref() == Some("") {
-            return Err("jump user must not be empty".to_owned());
-        }
-        let (host, port) = parse_host_port(rest)?;
-        Ok(Self { user, host, port })
-    }
-}
-
-fn parse_host_port(value: &str) -> std::result::Result<(String, u16), String> {
-    if value.is_empty() {
-        return Err("jump host must not be empty".to_owned());
-    }
-
-    let (host, port) = if let Some(rest) = value.strip_prefix('[') {
-        let Some((host, after)) = rest.split_once(']') else {
-            return Err("unclosed '[' in jump destination".to_owned());
-        };
-        let port = if after.is_empty() {
-            22
-        } else if let Some(port) = after.strip_prefix(':') {
-            parse_port(port)?
-        } else {
-            return Err("unexpected characters after ']' in jump destination".to_owned());
-        };
-        (host, port)
-    } else if value.matches(':').count() == 1 {
-        let (host, port) = value.rsplit_once(':').expect("one colon");
-        (host, parse_port(port)?)
-    } else {
-        (value, 22)
-    };
-
-    if host.is_empty() {
-        return Err("jump host must not be empty".to_owned());
-    }
-    Ok((host.to_owned(), port))
-}
-
-fn parse_port(value: &str) -> std::result::Result<u16, String> {
-    value
-        .parse::<u16>()
-        .map_err(|_| format!("invalid jump port '{value}'"))
-}
 
 /// Connect to the target through the given jump hosts. Jump hosts are
 /// authenticated, but the returned target connection is left unauthenticated.

@@ -6,15 +6,11 @@ use russh::client;
 use russh::keys::PublicKeyOrCertificate;
 use tokio::io::{AsyncRead, AsyncWrite};
 
+use crate::spec::{ForwardSpec, find_remote_target};
+
 pub mod agent;
 pub mod auth;
-mod channel;
-pub mod exec;
-pub mod forward;
 pub mod jump;
-pub mod shell;
-mod terminal;
-pub mod watchdog;
 
 struct Client {
     state: Arc<ClientState>,
@@ -22,7 +18,7 @@ struct Client {
 
 struct ClientState {
     agent_forwarder: OnceLock<Arc<agent::AgentForwarder>>,
-    remote_forwards: Mutex<Vec<forward::ForwardSpec>>,
+    remote_forwards: Mutex<Vec<ForwardSpec>>,
 }
 
 fn new_client_state() -> Arc<ClientState> {
@@ -68,9 +64,12 @@ impl client::Handler for Client {
         reply: russh::client::ChannelOpenHandle,
         _session: &mut russh::client::Session,
     ) -> Result<(), Self::Error> {
-        let target = self.state.remote_forwards.lock().ok().and_then(|rules| {
-            forward::find_remote_target(&rules, connected_address, connected_port)
-        });
+        let target = self
+            .state
+            .remote_forwards
+            .lock()
+            .ok()
+            .and_then(|rules| find_remote_target(&rules, connected_address, connected_port));
 
         let Some((host, port)) = target else {
             reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
@@ -152,10 +151,8 @@ impl Connection {
         port: u16,
     ) -> Result<russh::ChannelStream<russh::client::Msg>> {
         let channel = self
-            .handle
-            .channel_open_direct_tcpip(host.to_owned(), u32::from(port), "127.0.0.1", 0)
-            .await
-            .with_context(|| format!("failed to open direct-tcpip channel to {host}:{port}"))?;
+            .open_direct_tcpip_channel(host, port, "127.0.0.1", 0)
+            .await?;
         Ok(channel.into_stream())
     }
 
@@ -167,10 +164,42 @@ impl Connection {
         let _ = self.state.agent_forwarder.set(Arc::new(forwarder));
     }
 
-    pub(crate) fn add_remote_forward(&self, rule: forward::ForwardSpec) {
+    pub(crate) fn add_remote_forward(&self, rule: ForwardSpec) {
         if let Ok(mut rules) = self.state.remote_forwards.lock() {
             rules.push(rule);
         }
+    }
+
+    pub(crate) async fn open_session_channel(&self) -> Result<russh::Channel<russh::client::Msg>> {
+        self.handle
+            .channel_open_session()
+            .await
+            .context("failed to open session channel")
+    }
+
+    pub(crate) async fn open_direct_tcpip_channel(
+        &self,
+        host: &str,
+        port: u16,
+        originator_address: &str,
+        originator_port: u16,
+    ) -> Result<russh::Channel<russh::client::Msg>> {
+        self.handle
+            .channel_open_direct_tcpip(
+                host.to_owned(),
+                u32::from(port),
+                originator_address.to_owned(),
+                u32::from(originator_port),
+            )
+            .await
+            .with_context(|| format!("failed to open direct-tcpip channel to {host}:{port}"))
+    }
+
+    pub(crate) async fn tcpip_forward(&self, address: &str, port: u16) -> Result<u32> {
+        self.handle
+            .tcpip_forward(address.to_owned(), u32::from(port))
+            .await
+            .with_context(|| format!("failed to request remote forward {address}:{port}"))
     }
 
     /// Keep the connection open without opening any channels until Ctrl-C or

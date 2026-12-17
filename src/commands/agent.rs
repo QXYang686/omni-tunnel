@@ -1,0 +1,74 @@
+use std::path::PathBuf;
+
+use anyhow::{Context, Result, bail};
+use russh::ChannelMsg;
+
+use crate::ssh::Connection;
+use crate::ssh::agent::AgentForwarder;
+
+const AGENT_SETUP_COMMAND: &str = r#"ln -sfn "$SSH_AUTH_SOCK" "$HOME/.ssh/agent.sock""#;
+
+/// Forward ssh-agent requests and link the remote agent socket to
+/// `~/.ssh/agent.sock`, then keep the connection alive.
+pub async fn run(
+    connection: &Connection,
+    identity_files: &[PathBuf],
+    use_local_agent: bool,
+    user: &str,
+) -> Result<u8> {
+    let forwarder = AgentForwarder::load(identity_files, use_local_agent)?;
+    connection.set_agent_forwarder(forwarder);
+
+    let mut channel = connection
+        .open_session_channel()
+        .await
+        .context("failed to open session channel")?;
+    channel
+        .agent_forward(true)
+        .await
+        .context("failed to request ssh-agent forwarding")?;
+    channel
+        .exec(true, AGENT_SETUP_COMMAND)
+        .await
+        .context("failed to request remote agent socket setup")?;
+    wait_for_agent_setup(&mut channel).await?;
+    drop(channel);
+
+    connection.hold(user).await?;
+    Ok(0)
+}
+
+async fn wait_for_agent_setup(channel: &mut russh::Channel<russh::client::Msg>) -> Result<()> {
+    let mut errors = Vec::new();
+    let mut exit_status = None;
+
+    loop {
+        match channel.wait().await {
+            Some(ChannelMsg::ExtendedData { data, ext: 1 }) => errors.extend_from_slice(&data),
+            Some(ChannelMsg::ExitStatus {
+                exit_status: status,
+            }) => exit_status = Some(status),
+            Some(ChannelMsg::Close) | None => break,
+            Some(_) => {}
+        }
+    }
+
+    if exit_status == Some(0) {
+        return Ok(());
+    }
+
+    let stderr = String::from_utf8_lossy(&errors);
+    let detail = stderr.trim();
+    match exit_status {
+        Some(status) if detail.is_empty() => {
+            bail!("failed to link remote agent socket to ~/.ssh/agent.sock (exit status {status})")
+        }
+        Some(status) => bail!(
+            "failed to link remote agent socket to ~/.ssh/agent.sock (exit status {status}): {detail}"
+        ),
+        None if detail.is_empty() => {
+            bail!("remote agent socket setup did not return an exit status")
+        }
+        None => bail!("remote agent socket setup did not return an exit status: {detail}"),
+    }
+}

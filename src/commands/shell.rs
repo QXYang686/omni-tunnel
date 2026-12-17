@@ -1,15 +1,14 @@
 use anyhow::{Context, Result};
 
-use super::Connection;
 use super::channel::run_channel;
-use super::terminal::{RawTerminal, terminal_size};
+use crate::ssh::Connection;
+use crate::terminal::{RawTerminal, terminal_size};
 
 /// Start an interactive shell, using a PTY when available, and return its exit
 /// code.
 pub async fn run(connection: &Connection) -> Result<u8> {
     let channel = connection
-        .handle
-        .channel_open_session()
+        .open_session_channel()
         .await
         .context("failed to open session channel")?;
 
