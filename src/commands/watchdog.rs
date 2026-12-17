@@ -24,6 +24,7 @@ pub async fn run(
 
     let (mut reader, writer) = channel.split();
     let heartbeat_interval = Duration::from_secs(interval);
+    let ack_timeout = heartbeat_interval.saturating_mul(count.saturating_add(1));
     let heartbeat = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(heartbeat_interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -36,14 +37,26 @@ pub async fn run(
     });
 
     let mut errors = Vec::new();
+    let mut ack_deadline = tokio::time::Instant::now() + ack_timeout;
     let result: Result<()> = loop {
         tokio::select! {
             _ = shutdown.cancelled() => break Ok(()),
+            _ = tokio::time::sleep_until(ack_deadline) => {
+                let _ = connection.disconnect().await;
+                break Err(anyhow::anyhow!(
+                    "remote watchdog stopped responding for {:?}",
+                    ack_timeout
+                ));
+            }
             message = reader.wait() => match message {
+                Some(ChannelMsg::Data { data }) if !data.is_empty() => {
+                    ack_deadline = tokio::time::Instant::now() + ack_timeout;
+                }
                 Some(ChannelMsg::ExtendedData { data, ext: 1 }) => {
                     errors.extend_from_slice(&data);
                 }
                 Some(ChannelMsg::Close) | None => {
+                    let _ = connection.disconnect().await;
                     let detail = String::from_utf8_lossy(&errors);
                     let detail = detail.trim();
                     if detail.is_empty() {
@@ -70,6 +83,7 @@ misses=0
 while true; do
   if IFS= read -r -t "$interval" _; then
     misses=0
+    printf "."
   else
     rc=$?
     if [ "$rc" -le 128 ]; then
@@ -77,6 +91,7 @@ while true; do
     fi
     misses=$((misses + 1))
     if [ "$misses" -gt "$count" ]; then
+      printf "remote watchdog missed %s heartbeats; disconnecting\n" "$misses" >&2
       kill -TERM "$PPID" 2>/dev/null
       exit 0
     fi

@@ -50,7 +50,7 @@ remote = [
 
 [[tasks]]
 type = "watchdog"
-interval = 5
+interval = 1
 count = 3
 
 # At most one exec or shell task is allowed per profile.
