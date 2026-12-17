@@ -1,3 +1,4 @@
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
@@ -60,6 +61,9 @@ pub enum Command {
 
     /// Forward local and remote TCP ports
     Forward(ForwardArgs),
+
+    /// Keep the connection alive with a client-fed remote watchdog
+    Watchdog(WatchdogArgs),
 }
 
 #[derive(Debug, Args)]
@@ -112,6 +116,17 @@ pub struct ForwardArgs {
     /// Remote port forward: [bind_address:]port:host:hostport
     #[arg(short = 'R', value_name = "REMOTE")]
     pub remote: Vec<ForwardSpec>,
+}
+
+#[derive(Debug, Args)]
+pub struct WatchdogArgs {
+    /// Heartbeat interval in seconds
+    #[arg(long, value_name = "SECONDS", default_value = "5")]
+    pub interval: NonZeroU64,
+
+    /// Number of consecutive missed heartbeats allowed
+    #[arg(long, value_name = "COUNT", default_value_t = 3)]
+    pub count: u32,
 }
 
 pub fn parse_destination(destination: &str) -> Result<(Option<String>, String)> {

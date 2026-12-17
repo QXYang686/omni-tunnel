@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use clap::Parser;
 
 use cli::{Cli, Command, parse_destination};
-use ssh::{agent, auth, exec, forward, jump, shell};
+use ssh::{agent, auth, exec, forward, jump, shell, watchdog};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -67,6 +67,9 @@ async fn run() -> Result<u8> {
             agent::run(&connection, &args.identity_file, args.agent, &user).await
         }
         Some(Command::Forward(args)) => forward::run(&connection, &args.local, &args.remote).await,
+        Some(Command::Watchdog(args)) => {
+            watchdog::run(&connection, args.interval.get(), args.count).await
+        }
     };
 
     connection.disconnect().await;

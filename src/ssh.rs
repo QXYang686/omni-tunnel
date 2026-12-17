@@ -14,6 +14,7 @@ pub mod forward;
 pub mod jump;
 pub mod shell;
 mod terminal;
+pub mod watchdog;
 
 struct Client {
     state: Arc<ClientState>,

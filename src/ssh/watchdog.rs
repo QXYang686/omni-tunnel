@@ -1,0 +1,84 @@
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use russh::ChannelMsg;
+
+use super::Connection;
+
+/// Feed the remote watchdog until Ctrl-C, connection loss, or watchdog exit.
+pub async fn run(connection: &Connection, interval: u64, count: u32) -> Result<u8> {
+    let channel = connection
+        .handle
+        .channel_open_session()
+        .await
+        .context("failed to open session channel")?;
+    channel
+        .exec(true, watchdog_command(interval, count))
+        .await
+        .context("failed to start remote watchdog")?;
+
+    let (mut reader, writer) = channel.split();
+    let heartbeat_interval = Duration::from_secs(interval);
+    let heartbeat = tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(heartbeat_interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            ticker.tick().await;
+            if writer.data_bytes(vec![b'\n']).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut errors = Vec::new();
+    let wait = connection.wait_until_closed();
+    tokio::pin!(wait);
+    let result: Result<()> = loop {
+        tokio::select! {
+            result = &mut wait => break result,
+            message = reader.wait() => match message {
+                Some(ChannelMsg::ExtendedData { data, ext: 1 }) => {
+                    errors.extend_from_slice(&data);
+                }
+                Some(ChannelMsg::Close) | None => {
+                    let detail = String::from_utf8_lossy(&errors);
+                    let detail = detail.trim();
+                    if detail.is_empty() {
+                        break Err(anyhow::anyhow!("remote watchdog exited"));
+                    }
+                    break Err(anyhow::anyhow!("remote watchdog exited: {detail}"));
+                }
+                Some(_) => {}
+            },
+        }
+    };
+
+    heartbeat.abort();
+    result?;
+    Ok(0)
+}
+
+fn watchdog_command(interval: u64, count: u32) -> String {
+    format!(
+        r#"exec bash -c '
+interval=$1
+count=$2
+misses=0
+while true; do
+  if IFS= read -r -t "$interval" _; then
+    misses=0
+  else
+    rc=$?
+    if [ "$rc" -le 128 ]; then
+      exit 0
+    fi
+    misses=$((misses + 1))
+    if [ "$misses" -gt "$count" ]; then
+      kill -TERM "$PPID" 2>/dev/null
+      exit 0
+    fi
+  fi
+done
+' _ {interval} {count}"#
+    )
+}
