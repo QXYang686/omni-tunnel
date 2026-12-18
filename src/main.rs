@@ -1,5 +1,6 @@
 mod cli;
 mod commands;
+mod internal;
 mod proxy;
 mod runtime;
 mod session;
@@ -33,6 +34,10 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<u8> {
     let cli = Cli::parse();
+
+    if let Some(Command::Internal(args)) = &cli.command {
+        return internal::run(&args.command).await;
+    }
 
     let profile_config = match &cli.command {
         Some(Command::Profile(args)) => Some(profile::load(&args.config)?),
@@ -175,6 +180,9 @@ async fn run() -> Result<u8> {
         Some(Command::Profile(_)) => {
             let profile = profile_config.context("profile configuration was not loaded")?;
             profile::run(connection.clone(), profile.tasks, user).await
+        }
+        Some(Command::Internal(_)) => {
+            unreachable!("internal commands are handled before connecting")
         }
     };
 

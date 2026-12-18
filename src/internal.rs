@@ -1,0 +1,105 @@
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+use crate::cli::InternalCommand;
+
+pub async fn run(command: &InternalCommand) -> Result<u8> {
+    match command {
+        InternalCommand::Watchdog(args) => {
+            run_watchdog(args.interval.get(), args.count).await;
+        }
+        InternalCommand::AgentSetup => setup_agent_socket()?,
+    }
+    Ok(0)
+}
+
+async fn run_watchdog(interval: u64, count: u32) -> ! {
+    let mut reader = BufReader::new(tokio::io::stdin());
+    let mut stdout = tokio::io::stdout();
+    let mut line = Vec::new();
+    let mut misses = 0u32;
+    let interval = Duration::from_secs(interval);
+
+    loop {
+        line.clear();
+        match tokio::time::timeout(interval, reader.read_until(b'\n', &mut line)).await {
+            Ok(Ok(0)) => std::process::exit(0),
+            Ok(Ok(_)) => {
+                misses = 0;
+                if stdout.write_all(b".").await.is_err() || stdout.flush().await.is_err() {
+                    std::process::exit(0);
+                }
+            }
+            Ok(Err(err)) => {
+                write_stderr(&format!("remote watchdog read error: {err}\n"));
+                std::process::exit(1);
+            }
+            Err(_) => {
+                misses = misses.saturating_add(1);
+                if misses > count {
+                    write_stderr(&format!(
+                        "remote watchdog missed {misses} heartbeats; disconnecting\n"
+                    ));
+                    kill_parent();
+                    std::process::exit(0);
+                }
+            }
+        }
+    }
+}
+
+fn write_stderr(message: &str) {
+    let mut stderr = std::io::stderr();
+    let _ = stderr.write_all(message.as_bytes());
+    let _ = stderr.flush();
+}
+
+#[cfg(unix)]
+fn kill_parent() {
+    unsafe {
+        let parent = libc::getppid();
+        if parent > 1 {
+            libc::kill(parent, libc::SIGTERM);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_parent() {}
+
+fn setup_agent_socket() -> Result<()> {
+    let auth_socket = std::env::var_os("SSH_AUTH_SOCK")
+        .filter(|value| !value.is_empty())
+        .context("SSH_AUTH_SOCK is not set")?;
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|value| !value.is_empty())
+        .context("cannot determine home directory")?;
+    let ssh_dir = PathBuf::from(home).join(".ssh");
+    std::fs::create_dir_all(&ssh_dir)
+        .with_context(|| format!("failed to create {}", ssh_dir.display()))?;
+
+    let link = ssh_dir.join("agent.sock");
+    match std::fs::remove_file(&link) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to remove {}", link.display()));
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&auth_socket, &link)
+            .with_context(|| format!("failed to create symlink {}", link.display()))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        anyhow::bail!("agent socket setup is only supported on Unix")
+    }
+}

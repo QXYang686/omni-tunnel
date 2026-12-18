@@ -67,6 +67,10 @@ pub enum Command {
 
     /// Run multiple configured tasks over one connection
     Profile(ProfileArgs),
+
+    /// Internal helper modes used on remote hosts
+    #[command(hide = true)]
+    Internal(InternalArgs),
 }
 
 #[derive(Debug, Args)]
@@ -142,6 +146,21 @@ pub struct ProfileArgs {
         default_value = "config.toml"
     )]
     pub config: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct InternalArgs {
+    #[command(subcommand)]
+    pub command: InternalCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum InternalCommand {
+    /// Run the remote watchdog helper
+    Watchdog(WatchdogArgs),
+
+    /// Create the remote ~/.ssh/agent.sock symlink
+    AgentSetup,
 }
 
 pub fn parse_destination(destination: &str) -> Result<(Option<String>, String)> {
