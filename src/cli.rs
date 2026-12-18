@@ -35,6 +35,10 @@ pub struct ConnectArgs {
     #[arg(long, value_name = "PASSWORD")]
     pub password: Option<String>,
 
+    /// Upload this helper binary to the remote after connecting
+    #[arg(long, value_name = "FILE")]
+    pub remote_helper: Option<PathBuf>,
+
     /// Jump host(s): [USER@]HOST[:PORT][,[USER@]HOST[:PORT]...]
     #[arg(short = 'J', long, value_name = "DESTINATION")]
     pub jump: Option<JumpHosts>,

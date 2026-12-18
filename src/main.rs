@@ -1,5 +1,6 @@
 mod cli;
 mod commands;
+mod helper;
 mod internal;
 mod proxy;
 mod runtime;
@@ -93,6 +94,11 @@ async fn run() -> Result<u8> {
         .jump
         .clone()
         .or_else(|| config_connection.and_then(|connection| connection.jump.clone()));
+    let remote_helper = cli
+        .connect
+        .remote_helper
+        .clone()
+        .or_else(|| config_connection.and_then(|connection| connection.remote_helper.clone()));
 
     if identity_file.is_empty() && password.is_none() && !auth::agent_configured() {
         bail!(
@@ -110,6 +116,10 @@ async fn run() -> Result<u8> {
     )
     .await?;
     auth::authenticate(&connection, &user, &identity_file, password.as_deref()).await?;
+    if let Some(path) = &remote_helper {
+        let helper = helper::upload(&connection, path).await?;
+        connection.set_remote_helper(helper);
+    }
 
     let result = match cli.command {
         None => {

@@ -7,6 +7,7 @@ use russh::keys::PublicKeyOrCertificate;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex as AsyncMutex;
 
+use crate::helper::RemoteHelper;
 use crate::spec::{
     ForwardSpec, ProxyForwardSpec, WebForwardSpec, find_remote_proxy, find_remote_target,
     find_remote_web,
@@ -25,6 +26,7 @@ struct ClientState {
     remote_forwards: StdMutex<Vec<ForwardSpec>>,
     remote_proxies: StdMutex<Vec<ProxyForwardSpec>>,
     remote_web: StdMutex<Vec<WebForwardSpec>>,
+    remote_helper: StdMutex<Option<RemoteHelper>>,
 }
 
 fn new_client_state() -> Arc<ClientState> {
@@ -33,6 +35,7 @@ fn new_client_state() -> Arc<ClientState> {
         remote_forwards: StdMutex::new(Vec::new()),
         remote_proxies: StdMutex::new(Vec::new()),
         remote_web: StdMutex::new(Vec::new()),
+        remote_helper: StdMutex::new(None),
     })
 }
 
@@ -226,6 +229,20 @@ impl Connection {
         if let Ok(mut rules) = self.state.remote_web.lock() {
             rules.push(web);
         }
+    }
+
+    pub(crate) fn set_remote_helper(&self, helper: RemoteHelper) {
+        if let Ok(mut slot) = self.state.remote_helper.lock() {
+            *slot = Some(helper);
+        }
+    }
+
+    pub(crate) fn remote_helper(&self) -> Option<RemoteHelper> {
+        self.state
+            .remote_helper
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
     }
 
     pub(crate) async fn open_session_channel(&self) -> Result<russh::Channel<russh::client::Msg>> {
