@@ -32,6 +32,11 @@ enum PendingLocal {
 
 /// Start all local and remote forwards and keep running until Ctrl-C or the
 /// connection closes.
+#[tracing::instrument(
+    skip_all,
+    fields(local = local.len(), remote = remote.len()),
+    level = "debug"
+)]
 pub async fn run(
     connection: Connection,
     local: Vec<ForwardRule>,
@@ -251,28 +256,45 @@ pub async fn run(
                                 peer.port(),
                             )
                             .await;
-                        if let Ok(channel) = channel {
-                            pump_tasks.spawn(async move {
-                                let mut stream = stream;
-                                let mut channel_stream = channel.into_stream();
-                                let _ = tokio::io::copy_bidirectional(
-                                    &mut stream,
-                                    &mut channel_stream,
-                                )
-                                .await;
-                            });
+                        match channel {
+                            Ok(channel) => {
+                                pump_tasks.spawn(async move {
+                                    let mut stream = stream;
+                                    let mut channel_stream = channel.into_stream();
+                                    let _ = tokio::io::copy_bidirectional(
+                                        &mut stream,
+                                        &mut channel_stream,
+                                    )
+                                    .await;
+                                });
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    host = %spec.host,
+                                    port = spec.host_port,
+                                    error = %err,
+                                    "failed to open local forward channel"
+                                );
+                            }
                         }
                     }
                     PendingLocal::Proxy { stream, peer, spec } => {
                         let connection = connection.clone();
                         pump_tasks.spawn(async move {
-                            let _ = serve_local_proxy(connection, stream, peer, spec).await;
+                            if let Err(err) =
+                                serve_local_proxy(connection, stream, peer, spec).await
+                            {
+                                tracing::warn!(error = %err, "local proxy connection failed");
+                            }
                         });
                     }
                     PendingLocal::Web { stream, peer, spec } => {
                         let connection = connection.clone();
                         pump_tasks.spawn(async move {
-                            let _ = serve_local_web(connection, stream, peer, spec).await;
+                            if let Err(err) = serve_local_web(connection, stream, peer, spec).await
+                            {
+                                tracing::warn!(error = %err, "local web connection failed");
+                            }
                         });
                     }
                 }
@@ -288,6 +310,11 @@ pub async fn run(
     Ok(0)
 }
 
+#[tracing::instrument(
+    skip_all,
+    fields(protocol = %spec.protocol, peer = %peer),
+    level = "debug"
+)]
 async fn serve_local_proxy(
     connection: Connection,
     stream: TcpStream,
@@ -301,6 +328,12 @@ async fn serve_local_proxy(
     )
     .await
     .context("proxy handshake timed out")??;
+    tracing::debug!(
+        protocol = %spec.protocol,
+        host = %target.host,
+        port = target.port,
+        "local proxy target resolved"
+    );
 
     match connection
         .open_direct_tcpip_channel(
@@ -324,6 +357,11 @@ async fn serve_local_proxy(
     }
 }
 
+#[tracing::instrument(
+    skip_all,
+    fields(port = spec.bind_port, peer = %peer),
+    level = "debug"
+)]
 async fn serve_local_web(
     connection: Connection,
     stream: TcpStream,
@@ -334,6 +372,11 @@ async fn serve_local_web(
     let sniffed = tokio::time::timeout(web::HANDSHAKE_TIMEOUT, web::read_request(&mut stream))
         .await
         .context("web request timed out")??;
+    tracing::debug!(
+        host = %sniffed.host,
+        port = spec.bind_port,
+        "local web target resolved"
+    );
 
     let mut channel_stream = connection
         .open_direct_tcpip_channel(

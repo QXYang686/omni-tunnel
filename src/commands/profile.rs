@@ -4,6 +4,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use tokio::task::JoinSet;
+use tracing::Instrument;
 
 use super::{agent, exec, forward, shell, watchdog};
 use crate::runtime::Shutdown;
@@ -117,6 +118,7 @@ fn default_watchdog_count() -> u32 {
     DEFAULT_WATCHDOG_COUNT
 }
 
+#[tracing::instrument(skip_all, fields(path = %path.display()), level = "debug")]
 pub fn load(path: &Path) -> Result<ProfileConfig> {
     let contents = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read profile {}", path.display()))?;
@@ -139,6 +141,11 @@ pub fn load(path: &Path) -> Result<ProfileConfig> {
     }
 
     validate_tasks(&tasks)?;
+    tracing::debug!(
+        path = %path.display(),
+        tasks = tasks.len(),
+        "loaded profile configuration"
+    );
     Ok(ProfileConfig { connection, tasks })
 }
 
@@ -272,47 +279,59 @@ fn expand_home(path: PathBuf) -> PathBuf {
     path
 }
 
+#[tracing::instrument(skip_all, fields(tasks = tasks.len()), level = "info")]
 pub async fn run(connection: Connection, tasks: Vec<TaskSpec>, user: String) -> Result<u8> {
     let shutdown = Shutdown::new();
     let mut join_set = JoinSet::new();
 
     for (index, task) in tasks.into_iter().enumerate() {
         let label = format!("task {} ({})", index + 1, task.kind());
+        let span = tracing::info_span!("profile_task", task = %label, kind = task.kind());
         let task_connection = connection.clone();
         let signal = shutdown.signal();
         let user = user.clone();
 
-        join_set.spawn(async move {
-            let result = match task {
-                TaskSpec::Exec { command } => {
-                    exec::run(task_connection, command, IoStreams::stdio(), signal).await
-                }
-                TaskSpec::Shell => {
-                    shell::run(task_connection, IoStreams::stdio(), Some(Console), signal).await
-                }
-                TaskSpec::Agent {
-                    identity_file,
-                    use_local_agent,
-                } => {
-                    agent::run(
-                        task_connection,
+        join_set.spawn(
+            async move {
+                tracing::debug!(task = %label, "profile task started");
+                let result = match task {
+                    TaskSpec::Exec { command } => {
+                        exec::run(task_connection, command, IoStreams::stdio(), signal).await
+                    }
+                    TaskSpec::Shell => {
+                        shell::run(task_connection, IoStreams::stdio(), Some(Console), signal).await
+                    }
+                    TaskSpec::Agent {
                         identity_file,
                         use_local_agent,
-                        user,
-                        tokio::io::stderr(),
-                        signal,
-                    )
-                    .await
-                }
-                TaskSpec::Forward { local, remote } => {
-                    forward::run(task_connection, local, remote, tokio::io::stderr(), signal).await
-                }
-                TaskSpec::Watchdog { interval, count } => {
-                    watchdog::run(task_connection, interval, count, signal).await
-                }
-            };
-            (label, result)
-        });
+                    } => {
+                        agent::run(
+                            task_connection,
+                            identity_file,
+                            use_local_agent,
+                            user,
+                            tokio::io::stderr(),
+                            signal,
+                        )
+                        .await
+                    }
+                    TaskSpec::Forward { local, remote } => {
+                        forward::run(task_connection, local, remote, tokio::io::stderr(), signal)
+                            .await
+                    }
+                    TaskSpec::Watchdog { interval, count } => {
+                        watchdog::run(task_connection, interval, count, signal).await
+                    }
+                };
+                tracing::debug!(
+                    task = %label,
+                    outcome = ?result.as_ref().map(|code| *code),
+                    "profile task finished"
+                );
+                (label, result)
+            }
+            .instrument(span),
+        );
     }
 
     let closed = connection.wait_closed();
@@ -320,9 +339,11 @@ pub async fn run(connection: Connection, tasks: Vec<TaskSpec>, user: String) -> 
     let outcome: Result<u8> = loop {
         tokio::select! {
             result = tokio::signal::ctrl_c() => {
+                tracing::debug!("profile stopping: Ctrl-C received");
                 break result.context("failed to listen for Ctrl-C").map(|()| 0);
             }
             result = &mut closed => {
+                tracing::debug!("profile stopping: SSH connection closed");
                 break result.map(|()| 0);
             }
             joined = join_set.join_next(), if !join_set.is_empty() => {
@@ -332,11 +353,16 @@ pub async fn run(connection: Connection, tasks: Vec<TaskSpec>, user: String) -> 
                             break Ok(0);
                         }
                     }
-                    Some(Ok((_label, Ok(code)))) => break Ok(code),
+                    Some(Ok((label, Ok(code)))) => {
+                        tracing::debug!(task = %label, code, "profile task returned non-zero status");
+                        break Ok(code);
+                    }
                     Some(Ok((label, Err(err)))) => {
+                        tracing::debug!(task = %label, error = %err, "profile task failed");
                         break Err(err).context(format!("profile {label} failed"));
                     }
                     Some(Err(join_error)) => {
+                        tracing::debug!(error = %join_error, "profile task join failed");
                         break Err(anyhow!("profile task failed: {join_error}"));
                     }
                     None => break Ok(0),

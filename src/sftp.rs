@@ -70,6 +70,7 @@ pub struct SftpClient {
 }
 
 impl SftpClient {
+    #[tracing::instrument(skip_all, level = "debug")]
     pub async fn connect(connection: &Connection) -> Result<Self> {
         let channel = connection
             .open_session_channel()
@@ -97,10 +98,13 @@ impl SftpClient {
         if version != 3 {
             bail!("unsupported SFTP protocol version {version}; expected 3");
         }
+        tracing::debug!("SFTP subsystem ready");
         Ok(client)
     }
 
+    #[tracing::instrument(skip_all, level = "debug")]
     pub async fn close(self) -> Result<()> {
+        tracing::debug!("closing SFTP subsystem");
         let _ = self.channel.eof().await;
         self.channel
             .close()
@@ -276,6 +280,11 @@ impl SftpClient {
     }
 }
 
+#[tracing::instrument(
+    skip_all,
+    fields(local = %local_path.display(), remote = remote_path),
+    level = "debug"
+)]
 pub async fn put_file(
     client: &mut SftpClient,
     local_path: &Path,
@@ -291,6 +300,14 @@ pub async fn put_file(
     if !metadata.is_file() {
         bail!("{} is not a regular file", local_path.display());
     }
+    tracing::info!(
+        local = %local_path.display(),
+        remote = remote_path,
+        bytes = metadata.len(),
+        preserve = options.preserve,
+        mode = ?options.mode,
+        "uploading file over SFTP"
+    );
 
     let mut desired = Attrs::default();
     if options.preserve {
@@ -338,9 +355,20 @@ pub async fn put_file(
         client.fsetstat(&handle, &desired).await?;
     }
     client.close_handle(&handle).await?;
+    tracing::info!(
+        local = %local_path.display(),
+        remote = remote_path,
+        bytes = offset,
+        "file uploaded over SFTP"
+    );
     Ok(())
 }
 
+#[tracing::instrument(
+    skip_all,
+    fields(remote = remote_path, local = %local_path.display()),
+    level = "debug"
+)]
 pub async fn get_file(
     client: &mut SftpClient,
     remote_path: &str,
@@ -350,6 +378,13 @@ pub async fn get_file(
     if options.preserve && options.mode.is_some() {
         bail!("--preserve and --mode cannot be used together");
     }
+    tracing::info!(
+        remote = remote_path,
+        local = %local_path.display(),
+        preserve = options.preserve,
+        mode = ?options.mode,
+        "downloading file over SFTP"
+    );
 
     let handle = client.open(remote_path, PFLAG_READ, None).await?;
     let remote_attrs = if options.preserve {
@@ -409,6 +444,12 @@ pub async fn get_file(
             .set_times(times)
             .with_context(|| format!("failed to set timestamps on {}", local_path.display()))?;
     }
+    tracing::info!(
+        remote = remote_path,
+        local = %local_path.display(),
+        bytes = offset,
+        "file downloaded over SFTP"
+    );
     Ok(())
 }
 

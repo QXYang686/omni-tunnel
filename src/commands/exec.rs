@@ -6,6 +6,7 @@ use crate::ssh::Connection;
 use crate::stdio::IoStreams;
 
 /// Run a command through an SSH exec request and return its exit code.
+#[tracing::instrument(skip_all, fields(command = %command), level = "debug")]
 pub async fn run(
     connection: Connection,
     command: String,

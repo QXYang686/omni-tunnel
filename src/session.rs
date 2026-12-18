@@ -10,6 +10,11 @@ enum WriterEvent {
     Resize { cols: u32, rows: u32 },
 }
 
+#[tracing::instrument(
+    skip_all,
+    fields(send_resizes = resizes.is_some()),
+    level = "debug"
+)]
 pub(crate) async fn run_channel<S, I, O, E>(
     mut reader: ChannelReadHalf,
     writer: ChannelWriteHalf<S>,
@@ -133,10 +138,12 @@ where
     pump_result?;
 
     if cancelled {
+        tracing::debug!("session channel cancelled");
         return Ok(0);
     }
 
     if let Some(status) = exit_status {
+        tracing::debug!(exit_status = status, "session channel finished");
         return Ok((status & 0xff) as u8);
     }
     if exit_signal {

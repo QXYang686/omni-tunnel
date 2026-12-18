@@ -17,6 +17,15 @@ pub struct Cli {
     #[command(flatten)]
     pub connect: ConnectArgs,
 
+    /// Increase log verbosity (-v info, -vv debug, -vvv trace)
+    #[arg(
+        short = 'v',
+        long = "verbose",
+        action = clap::ArgAction::Count,
+        global = true
+    )]
+    pub verbose: u8,
+
     /// Destination: [USER@]HOST; required unless the profile config provides it
     #[arg(value_name = "[USER@]HOST")]
     pub destination: Option<String>,

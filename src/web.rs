@@ -18,6 +18,7 @@ pub struct Sniffed {
 /// Read enough of the initial client data to determine the requested web
 /// hostname. The consumed bytes are returned in `prefix` so they can be sent
 /// to the real target unchanged.
+#[tracing::instrument(skip_all, level = "debug")]
 pub async fn read_request<S>(stream: &mut S) -> Result<Sniffed>
 where
     S: AsyncRead + AsyncBufRead + Unpin,
@@ -42,6 +43,7 @@ where
 
 /// Serve a remote listener connection: sniff the requested hostname over the
 /// SSH channel, connect to that target from this machine, and relay traffic.
+#[tracing::instrument(skip_all, fields(target_port = target_port), level = "debug")]
 pub async fn serve_reverse<S>(stream: S, target_port: u16) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -50,6 +52,11 @@ where
     let sniffed = tokio::time::timeout(HANDSHAKE_TIMEOUT, read_request(&mut stream))
         .await
         .context("web request timed out")??;
+    tracing::debug!(
+        host = %sniffed.host,
+        port = target_port,
+        "connecting to remote web target"
+    );
     let mut target = TcpStream::connect((sniffed.host.as_str(), target_port))
         .await
         .with_context(|| format!("failed to connect to {}:{target_port}", sniffed.host))?;

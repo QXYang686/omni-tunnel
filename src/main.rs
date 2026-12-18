@@ -12,11 +12,14 @@ mod stdio;
 mod terminal;
 mod web;
 
+use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use tokio::io::AsyncWriteExt;
+use tracing::level_filters::LevelFilter;
+use tracing_subscriber::fmt::format::FmtSpan;
 
 use cli::{Cli, Command, parse_destination};
 use commands::{agent, exec, forward, profile, sftp as sftp_command, shell, watchdog};
@@ -25,7 +28,9 @@ use ssh::{auth, jump};
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run().await {
+    let cli = Cli::parse();
+    init_tracing(cli.verbose);
+    match run(cli).await {
         Ok(code) => ExitCode::from(code),
         Err(err) => {
             eprintln!("omni-tunnel: {err:#}");
@@ -34,9 +39,22 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run() -> Result<u8> {
-    let cli = Cli::parse();
+fn init_tracing(verbosity: u8) {
+    let level = match verbosity {
+        0 => LevelFilter::WARN,
+        1 => LevelFilter::INFO,
+        2 => LevelFilter::DEBUG,
+        _ => LevelFilter::TRACE,
+    };
+    tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .with_span_events(FmtSpan::NEW | FmtSpan::CLOSE)
+        .init();
+}
 
+async fn run(cli: Cli) -> Result<u8> {
     if let Some(Command::Internal(args)) = &cli.command {
         return internal::run(&args.command).await;
     }
@@ -117,6 +135,7 @@ async fn run() -> Result<u8> {
     )
     .await?;
     auth::authenticate(&connection, &user, &identity_file, password.as_deref()).await?;
+    tracing::info!(host = %host, port, user = %user, "SSH connection ready");
     if let Some(path) = &remote_helper {
         let helper = helper::upload(&connection, path).await?;
         connection.set_remote_helper(helper);

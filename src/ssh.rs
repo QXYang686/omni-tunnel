@@ -91,7 +91,13 @@ impl client::Handler for Client {
                         let _ =
                             tokio::io::copy_bidirectional(&mut stream, &mut channel_stream).await;
                     }
-                    Err(_) => {
+                    Err(err) => {
+                        tracing::warn!(
+                            host = %host,
+                            port,
+                            error = %err,
+                            "remote forwarded target connection failed"
+                        );
                         reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
                     }
                 }
@@ -110,7 +116,13 @@ impl client::Handler for Client {
             tokio::spawn(async move {
                 reply.accept().await;
                 let stream = channel.into_stream();
-                let _ = crate::proxy::serve_reverse(stream, proxy.protocol).await;
+                if let Err(err) = crate::proxy::serve_reverse(stream, proxy.protocol).await {
+                    tracing::warn!(
+                        protocol = %proxy.protocol,
+                        error = %err,
+                        "remote proxy connection failed"
+                    );
+                }
             });
             return Ok(());
         }
@@ -130,7 +142,13 @@ impl client::Handler for Client {
         tokio::spawn(async move {
             reply.accept().await;
             let stream = channel.into_stream();
-            let _ = crate::web::serve_reverse(stream, web.bind_port).await;
+            if let Err(err) = crate::web::serve_reverse(stream, web.bind_port).await {
+                tracing::warn!(
+                    port = web.bind_port,
+                    error = %err,
+                    "remote web connection failed"
+                );
+            }
         });
 
         Ok(())
@@ -149,6 +167,7 @@ pub struct Connection {
 
 impl Connection {
     /// Establish the TCP connection and complete the SSH handshake.
+    #[tracing::instrument(skip_all, fields(host = %host, port = port), level = "debug")]
     pub async fn connect(host: &str, port: u16) -> Result<Self> {
         let config = Arc::new(client::Config::default());
         let state = new_client_state();
@@ -168,6 +187,7 @@ impl Connection {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(host = %host, port = port), level = "debug")]
     pub(crate) async fn connect_stream<S>(stream: S, host: &str, port: u16) -> Result<Self>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -245,6 +265,7 @@ impl Connection {
             .and_then(|slot| slot.clone())
     }
 
+    #[tracing::instrument(skip(self), level = "debug")]
     pub(crate) async fn open_session_channel(&self) -> Result<russh::Channel<russh::client::Msg>> {
         let handle = self.handle.lock().await;
         handle
@@ -253,6 +274,16 @@ impl Connection {
             .context("failed to open session channel")
     }
 
+    #[tracing::instrument(
+        skip(self),
+        fields(
+            host = %host,
+            port = port,
+            originator_address = %originator_address,
+            originator_port = originator_port
+        ),
+        level = "debug"
+    )]
     pub(crate) async fn open_direct_tcpip_channel(
         &self,
         host: &str,
@@ -272,6 +303,7 @@ impl Connection {
             .with_context(|| format!("failed to open direct-tcpip channel to {host}:{port}"))
     }
 
+    #[tracing::instrument(skip(self), fields(address = %address, port = port), level = "debug")]
     pub(crate) async fn tcpip_forward(&self, address: &str, port: u16) -> Result<u32> {
         let handle = self.handle.lock().await;
         handle
@@ -280,15 +312,18 @@ impl Connection {
             .with_context(|| format!("failed to request remote forward {address}:{port}"))
     }
 
+    #[tracing::instrument(skip(self), fields(host = %self.host, port = self.port), level = "debug")]
     pub(crate) async fn wait_closed(&self) -> Result<()> {
         loop {
             if self.handle.lock().await.is_closed() {
+                tracing::debug!("SSH connection closed");
                 bail!("connection closed by {}:{}", self.host, self.port);
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
 
+    #[tracing::instrument(skip(self), fields(host = %self.host, port = self.port), level = "debug")]
     pub async fn disconnect(&self) {
         let handle = self.handle.lock().await;
         handle

@@ -7,6 +7,7 @@ use crate::runtime::ShutdownSignal;
 use crate::sftp::{GetOptions, PutOptions, SftpClient, get_file, put_file};
 use crate::ssh::Connection;
 
+#[tracing::instrument(skip_all, name = "sftp", level = "debug")]
 pub async fn run(connection: Connection, args: SftpArgs, _shutdown: ShutdownSignal) -> Result<u8> {
     let mut client = SftpClient::connect(&connection).await?;
     let result = match args.command {

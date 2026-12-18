@@ -12,6 +12,14 @@ const AGENT_SETUP_COMMAND: &str = r#"ln -sfn "$SSH_AUTH_SOCK" "$HOME/.ssh/agent.
 
 /// Forward ssh-agent requests and link the remote agent socket to
 /// `~/.ssh/agent.sock`, then keep the connection alive.
+#[tracing::instrument(
+    skip_all,
+    fields(
+        identity_files = identity_files.len(),
+        use_local_agent = use_local_agent
+    ),
+    level = "debug"
+)]
 pub async fn run(
     connection: Connection,
     identity_files: Vec<PathBuf>,
@@ -22,7 +30,12 @@ pub async fn run(
 ) -> Result<u8> {
     let forwarder = AgentForwarder::load(&identity_files, use_local_agent)?;
     connection.set_agent_forwarder(forwarder);
-    let setup_command = match connection.remote_helper() {
+    let helper = connection.remote_helper();
+    tracing::debug!(
+        using_helper = helper.is_some(),
+        "selecting agent setup command"
+    );
+    let setup_command = match helper {
         Some(helper) => helper.agent_setup_command(),
         None => AGENT_SETUP_COMMAND.to_owned(),
     };
@@ -40,6 +53,7 @@ pub async fn run(
         .await
         .context("failed to request remote agent socket setup")?;
     wait_for_agent_setup(&mut channel).await?;
+    tracing::debug!("remote agent socket setup completed");
     drop(channel);
 
     let (host, port) = connection.endpoint();

@@ -29,12 +29,19 @@ impl RemoteHelper {
     }
 }
 
+#[tracing::instrument(skip_all, fields(local = %local_path.display()), level = "debug")]
 pub async fn upload(connection: &Connection, local_path: &Path) -> Result<RemoteHelper> {
     let bytes = std::fs::read(local_path)
         .with_context(|| format!("failed to read helper {}", local_path.display()))?;
     if bytes.is_empty() {
         bail!("helper {} is empty", local_path.display());
     }
+    tracing::info!(
+        local = %local_path.display(),
+        bytes = bytes.len(),
+        remote = REMOTE_HELPER_PATH,
+        "uploading remote helper"
+    );
 
     let channel = connection
         .open_session_channel()
@@ -71,6 +78,7 @@ pub async fn upload(connection: &Connection, local_path: &Path) -> Result<Remote
     }
 
     if exit_status == Some(0) {
+        tracing::debug!(remote = REMOTE_HELPER_PATH, "remote helper uploaded");
         return Ok(RemoteHelper {
             remote_path: REMOTE_HELPER_PATH.to_owned(),
         });

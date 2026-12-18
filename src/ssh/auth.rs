@@ -8,6 +8,14 @@ use super::Connection;
 
 /// Authenticate using explicit private keys and/or a password. When neither is
 /// supplied, identities from the ssh-agent at `SSH_AUTH_SOCK` are tried.
+#[tracing::instrument(
+    skip(connection, identity_files, password),
+    fields(
+        identity_files = identity_files.len(),
+        password = password.is_some()
+    ),
+    level = "debug"
+)]
 pub async fn authenticate(
     connection: &Connection,
     user: &str,
@@ -17,6 +25,10 @@ pub async fn authenticate(
     let mut authenticated = false;
 
     for identity_file in identity_files {
+        tracing::debug!(
+            identity_file = %identity_file.display(),
+            "trying private key identity"
+        );
         let key = load_private_key(identity_file)?;
         let mut handle = connection.handle.lock().await;
         let rsa_hash = handle
@@ -30,6 +42,7 @@ pub async fn authenticate(
             .await
             .with_context(|| format!("public key authentication failed for user {user}"))?;
         if auth.success() {
+            tracing::debug!(user, "public key authentication succeeded");
             authenticated = true;
             break;
         }
@@ -37,6 +50,7 @@ pub async fn authenticate(
 
     if !authenticated {
         if let Some(password) = password {
+            tracing::debug!(user, "trying password authentication");
             let mut handle = connection.handle.lock().await;
             let auth = handle
                 .authenticate_password(user.to_owned(), password.to_owned())
@@ -48,12 +62,14 @@ pub async fn authenticate(
         } else if !identity_files.is_empty() {
             bail!("public key authentication rejected for user {user}");
         } else if agent_configured() {
+            tracing::debug!(user, "trying ssh-agent authentication");
             authenticate_with_agent(connection, user).await?;
         } else {
             bail!("no authentication method available");
         }
     }
 
+    tracing::info!(user, "SSH authentication succeeded");
     Ok(())
 }
 
@@ -82,6 +98,7 @@ pub fn agent_configured() -> bool {
 }
 
 #[cfg(unix)]
+#[tracing::instrument(skip_all, fields(user = %user), level = "debug")]
 async fn authenticate_with_agent(connection: &Connection, user: &str) -> Result<()> {
     use russh::keys::agent::AgentIdentity;
     use russh::keys::agent::client::AgentClient;
@@ -97,6 +114,11 @@ async fn authenticate_with_agent(connection: &Connection, user: &str) -> Result<
     if identities.is_empty() {
         bail!("ssh-agent has no identities");
     }
+    tracing::debug!(
+        user,
+        identities = identities.len(),
+        "loaded ssh-agent identities"
+    );
 
     let mut handle = connection.handle.lock().await;
     let hash_alg = handle
@@ -119,7 +141,10 @@ async fn authenticate_with_agent(connection: &Connection, user: &str) -> Result<
         };
 
         match result {
-            Ok(auth) if auth.success() => return Ok(()),
+            Ok(auth) if auth.success() => {
+                tracing::debug!(user, "ssh-agent authentication succeeded");
+                return Ok(());
+            }
             Ok(_) => {}
             Err(err) => {
                 last_error = Some(err.context("ssh-agent authentication failed"));

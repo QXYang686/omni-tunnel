@@ -46,16 +46,19 @@ impl ShutdownSignal {
     }
 }
 
+#[tracing::instrument(skip_all, level = "debug")]
 pub async fn run_idle(connection: &Connection) -> Result<u8> {
     tokio::select! {
         result = tokio::signal::ctrl_c() => {
             result.context("failed to listen for Ctrl-C")?;
+            tracing::debug!("Ctrl-C received");
             Ok(0)
         }
         result = connection.wait_closed() => result.map(|()| 0),
     }
 }
 
+#[tracing::instrument(skip_all, level = "debug")]
 pub async fn run_single<F>(connection: Connection, shutdown: Shutdown, task: F) -> Result<u8>
 where
     F: Future<Output = Result<u8>> + Send + 'static,
@@ -67,10 +70,12 @@ where
 
     let control_result = tokio::select! {
         result = tokio::signal::ctrl_c() => {
+            tracing::debug!("Ctrl-C received; stopping command");
             result.context("failed to listen for Ctrl-C").map(|()| 0)
         }
         result = &mut closed => result.map(|()| 0),
         joined = &mut join => {
+            tracing::debug!("command task completed");
             task_result = Some(joined);
             Ok(0)
         }
@@ -89,6 +94,7 @@ where
                     let _ = joined;
                 }
                 Err(_) => {
+                    tracing::debug!("command task did not stop in time; aborting");
                     join.abort();
                     let _ = join.await;
                 }
