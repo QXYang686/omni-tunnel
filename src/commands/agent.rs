@@ -22,6 +22,10 @@ pub async fn run(
 ) -> Result<u8> {
     let forwarder = AgentForwarder::load(&identity_files, use_local_agent)?;
     connection.set_agent_forwarder(forwarder);
+    let setup_command = match connection.remote_helper() {
+        Some(helper) => helper.agent_setup_command(),
+        None => AGENT_SETUP_COMMAND.to_owned(),
+    };
 
     let mut channel = connection
         .open_session_channel()
@@ -32,7 +36,7 @@ pub async fn run(
         .await
         .context("failed to request ssh-agent forwarding")?;
     channel
-        .exec(true, AGENT_SETUP_COMMAND)
+        .exec(true, setup_command)
         .await
         .context("failed to request remote agent socket setup")?;
     wait_for_agent_setup(&mut channel).await?;

@@ -13,12 +13,16 @@ pub async fn run(
     count: u32,
     mut shutdown: ShutdownSignal,
 ) -> Result<u8> {
+    let command = match connection.remote_helper() {
+        Some(helper) => helper.watchdog_command(interval, count),
+        None => watchdog_command(interval, count),
+    };
     let channel = connection
         .open_session_channel()
         .await
         .context("failed to open session channel")?;
     channel
-        .exec(true, watchdog_command(interval, count))
+        .exec(true, command)
         .await
         .context("failed to start remote watchdog")?;
 
@@ -86,7 +90,7 @@ while true; do
     printf "."
   else
     rc=$?
-    if [ "$rc" -le 128 ]; then
+    if [ "${{BASH_VERSINFO[0]:-0}}" -ge 4 ] && [ "$rc" -le 128 ]; then
       exit 0
     fi
     misses=$((misses + 1))
