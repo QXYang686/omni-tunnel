@@ -5,6 +5,7 @@ mod internal;
 mod proxy;
 mod runtime;
 mod session;
+mod sftp;
 mod spec;
 mod ssh;
 mod stdio;
@@ -18,7 +19,7 @@ use clap::Parser;
 use tokio::io::AsyncWriteExt;
 
 use cli::{Cli, Command, parse_destination};
-use commands::{agent, exec, forward, profile, shell, watchdog};
+use commands::{agent, exec, forward, profile, sftp as sftp_command, shell, watchdog};
 use runtime::Shutdown;
 use ssh::{auth, jump};
 
@@ -190,6 +191,11 @@ async fn run() -> Result<u8> {
         Some(Command::Profile(_)) => {
             let profile = profile_config.context("profile configuration was not loaded")?;
             profile::run(connection.clone(), profile.tasks, user).await
+        }
+        Some(Command::Sftp(args)) => {
+            let shutdown = Shutdown::new();
+            let task = sftp_command::run(connection.clone(), args, shutdown.signal());
+            runtime::run_single(connection.clone(), shutdown, task).await
         }
         Some(Command::Internal(_)) => {
             unreachable!("internal commands are handled before connecting")
