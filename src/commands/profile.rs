@@ -7,7 +7,7 @@ use tokio::task::JoinSet;
 use tracing::Instrument;
 
 use super::{agent, exec, forward, shell, watchdog};
-use crate::runtime::Shutdown;
+use crate::runtime::{Shutdown, ShutdownSignal};
 use crate::spec::{ForwardRule, JumpHosts};
 use crate::ssh::Connection;
 use crate::stdio::IoStreams;
@@ -31,6 +31,7 @@ pub struct ConnectionConfig {
     pub remote_helper: Option<PathBuf>,
 }
 
+#[derive(Clone)]
 pub enum TaskSpec {
     Exec {
         command: String,
@@ -280,7 +281,12 @@ fn expand_home(path: PathBuf) -> PathBuf {
 }
 
 #[tracing::instrument(skip_all, fields(tasks = tasks.len()), level = "info")]
-pub async fn run(connection: Connection, tasks: Vec<TaskSpec>, user: String) -> Result<u8> {
+pub async fn run(
+    connection: Connection,
+    tasks: Vec<TaskSpec>,
+    user: String,
+    mut parent_shutdown: ShutdownSignal,
+) -> Result<u8> {
     let shutdown = Shutdown::new();
     let mut join_set = JoinSet::new();
 
@@ -338,9 +344,9 @@ pub async fn run(connection: Connection, tasks: Vec<TaskSpec>, user: String) -> 
     tokio::pin!(closed);
     let outcome: Result<u8> = loop {
         tokio::select! {
-            result = tokio::signal::ctrl_c() => {
-                tracing::debug!("profile stopping: Ctrl-C received");
-                break result.context("failed to listen for Ctrl-C").map(|()| 0);
+            _ = parent_shutdown.cancelled() => {
+                tracing::debug!("profile stopping: shutdown requested");
+                break Ok(0);
             }
             result = &mut closed => {
                 tracing::debug!("profile stopping: SSH connection closed");

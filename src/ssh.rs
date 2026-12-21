@@ -279,6 +279,10 @@ impl Connection {
         }
     }
 
+    pub(crate) async fn is_closed(&self) -> bool {
+        self.handle.lock().await.is_closed()
+    }
+
     async fn disconnect_handle(&self) {
         let handle = self.handle.lock().await;
         handle

@@ -8,6 +8,9 @@ use tokio::task::JoinSet;
 
 use crate::ssh::Connection;
 
+const INITIAL_RETRY_DELAY: Duration = Duration::from_secs(1);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
+
 pub struct Shutdown {
     tx: Arc<watch::Sender<bool>>,
 }
@@ -44,18 +47,6 @@ impl ShutdownSignal {
                 return;
             }
         }
-    }
-}
-
-#[tracing::instrument(skip_all, level = "debug")]
-pub async fn run_idle(connection: &Connection) -> Result<u8> {
-    tokio::select! {
-        result = tokio::signal::ctrl_c() => {
-            result.context("failed to listen for Ctrl-C")?;
-            tracing::debug!("Ctrl-C received");
-            Ok(0)
-        }
-        result = connection.wait_closed() => result.map(|()| 0),
     }
 }
 
@@ -105,6 +96,157 @@ where
                 }
             }
             control_result
+        }
+    }
+}
+
+enum AttemptResult {
+    Interrupted,
+    Lost,
+    Finished(Result<u8>),
+}
+
+/// Run a long-lived command and reconnect/restart it whenever the SSH
+/// connection is lost. Only failures after a successful initial connection
+/// trigger reconnects.
+#[tracing::instrument(skip_all, level = "debug")]
+pub async fn run_persistent<C, CF, S, SF>(mut connect: C, mut start: S) -> Result<u8>
+where
+    C: FnMut() -> CF,
+    CF: Future<Output = Result<Connection>>,
+    S: FnMut(Connection, ShutdownSignal) -> SF,
+    SF: Future<Output = Result<u8>> + Send + 'static,
+{
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
+    let mut connection = tokio::select! {
+        _ = &mut ctrl_c => {
+            tracing::debug!("Ctrl-C received while connecting");
+            return Ok(0);
+        }
+        result = connect() => result?,
+    };
+    let mut retry_delay = INITIAL_RETRY_DELAY;
+
+    loop {
+        let attempt = {
+            enum Outcome {
+                Interrupted,
+                Lost,
+                Finished(Option<Result<Result<u8>, tokio::task::JoinError>>),
+            }
+
+            let shutdown = Shutdown::new();
+            let mut tasks = JoinSet::new();
+            tasks.spawn(start(connection.clone(), shutdown.signal()));
+            let closed = connection.wait_closed();
+            tokio::pin!(closed);
+
+            let outcome = tokio::select! {
+                _ = &mut ctrl_c => Outcome::Interrupted,
+                _ = &mut closed => Outcome::Lost,
+                joined = tasks.join_next() => Outcome::Finished(joined),
+            };
+            let task_finished = matches!(&outcome, Outcome::Finished(_));
+            let mut connection_lost = matches!(&outcome, Outcome::Lost);
+            if matches!(&outcome, Outcome::Finished(_)) {
+                connection_lost = connection.is_closed().await;
+            }
+
+            shutdown.cancel();
+            if task_finished {
+                tasks.abort_all();
+                while tasks.join_next().await.is_some() {}
+            } else {
+                match tokio::time::timeout(Duration::from_secs(2), async {
+                    while tasks.join_next().await.is_some() {}
+                })
+                .await
+                {
+                    Ok(()) => {}
+                    Err(_) => {
+                        tracing::debug!("command task did not stop in time; aborting");
+                        tasks.abort_all();
+                        while tasks.join_next().await.is_some() {}
+                    }
+                }
+            }
+
+            let attempt = match outcome {
+                Outcome::Interrupted => AttemptResult::Interrupted,
+                Outcome::Lost => AttemptResult::Lost,
+                Outcome::Finished(joined) if !connection_lost => {
+                    let result = match joined {
+                        Some(Ok(result)) => result,
+                        Some(Err(err)) => Err(anyhow!("command task failed: {err}")),
+                        None => Err(anyhow!("command task did not produce a result")),
+                    };
+                    AttemptResult::Finished(result)
+                }
+                Outcome::Finished(joined) => {
+                    match joined {
+                        Some(Err(err)) => {
+                            tracing::debug!(
+                                error = %err,
+                                "command task failed as the connection closed"
+                            );
+                        }
+                        _ => {
+                            tracing::debug!("command finished while the connection was closed");
+                        }
+                    }
+                    AttemptResult::Lost
+                }
+            };
+
+            connection.disconnect().await;
+            attempt
+        };
+
+        match attempt {
+            AttemptResult::Interrupted => {
+                tracing::debug!("Ctrl-C received; stopping persistent command");
+                return Ok(0);
+            }
+            AttemptResult::Finished(result) => return result,
+            AttemptResult::Lost => {}
+        }
+
+        loop {
+            tracing::debug!(delay = ?retry_delay, "waiting before reconnecting");
+            eprintln!(
+                "omni-tunnel: connection lost; reconnecting in {:.1}s",
+                retry_delay.as_secs_f64()
+            );
+            tokio::select! {
+                _ = &mut ctrl_c => {
+                    tracing::debug!("Ctrl-C received while waiting to reconnect");
+                    return Ok(0);
+                }
+                _ = tokio::time::sleep(retry_delay) => {}
+            }
+            retry_delay = (retry_delay * 2).min(MAX_RETRY_DELAY);
+
+            let result = tokio::select! {
+                _ = &mut ctrl_c => {
+                    tracing::debug!("Ctrl-C received while reconnecting");
+                    return Ok(0);
+                }
+                result = connect() => result,
+            };
+            match result {
+                Ok(new_connection) => {
+                    tracing::info!("reconnected");
+                    eprintln!("omni-tunnel: reconnected");
+                    retry_delay = INITIAL_RETRY_DELAY;
+                    connection = new_connection;
+                    break;
+                }
+                Err(err) => {
+                    tracing::debug!(error = %err, "reconnect attempt failed");
+                    eprintln!("omni-tunnel: reconnect failed: {err:#}");
+                }
+            }
         }
     }
 }
