@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 fn main() {
     let _instance = match single_instance::SingleInstance::new("omni-tunnel-gui") {
         Ok(instance) if instance.is_single() => instance,

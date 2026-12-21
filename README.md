@@ -60,16 +60,22 @@ be replaced independently:
 ./scripts/package.sh x86_64-pc-windows-gnu aarch64-pc-windows-gnullvm
 ```
 
-`package.sh` takes one or more Rust target triples and creates one archive per
-target. With no arguments it packages the current platform: Apple Silicon on
-macOS, both Linux targets on Linux, and both Windows targets elsewhere.
+`package.sh` takes one or more Rust target triples and creates both the
+command-line and desktop-tray archives for each target. With no arguments it
+packages the current platform: Apple Silicon on macOS, both Linux targets on
+Linux, and both Windows targets elsewhere.
 
-The macOS ARM64 package is written as:
+The macOS ARM64 packages are written as:
 
 ```text
 dist/omni-tunnel-v<version>-aarch64-apple-darwin.tar.gz
 dist/omni-tunnel-v<version>-aarch64-apple-darwin.tar.gz.sha256
+dist/omni-tunnel-gui-v<version>-aarch64-apple-darwin.tar.gz
+dist/omni-tunnel-gui-v<version>-aarch64-apple-darwin.tar.gz.sha256
 ```
+
+The GUI archive contains an `omni-tunnel-gui.app` application bundle. It is
+not code-signed or notarized by this script.
 
 On macOS it uses the native SDK. On other hosts it requires
 `cargo-zigbuild`, `zig`, and the `aarch64-apple-darwin` Rust target.
@@ -81,9 +87,11 @@ x86_64-pc-windows-gnu        -> Windows x64
 aarch64-pc-windows-gnullvm   -> Windows ARM64
 ```
 
-Each Windows target produces a zip and checksum. Cross-compiling requires
+Each Windows target produces a CLI zip and a GUI zip (portable
+`omni-tunnel-gui.exe`) with checksums. Cross-compiling requires
 `cargo-zigbuild`, `zig`, the Rust targets, and `zip`; building
-`x86_64-pc-windows-gnu` additionally requires `nasm`.
+`x86_64-pc-windows-gnu` additionally requires `nasm`. Windows installer
+generation and code signing are not included.
 
 The supported Linux targets are:
 
@@ -92,8 +100,9 @@ x86_64-unknown-linux-gnu    -> Linux x64 (glibc)
 aarch64-unknown-linux-gnu   -> Linux ARM64 (glibc)
 ```
 
-Each Linux target produces a `.tar.gz` archive and checksum, and requires
-`cargo-zigbuild`, `zig`, and the corresponding Rust targets.
+Each Linux target produces a CLI `.tar.gz` and a GUI `.tar.gz` with checksums,
+and requires `cargo-zigbuild`, `zig`, and the corresponding Rust targets. The
+GUI archive contains the binary, a `.desktop` entry, and a PNG icon.
 
 The GitHub Actions workflow `.github/workflows/package.yml` runs the script
 on `workflow_dispatch` and on `v*` tags, uploads all archives as artifacts, and
