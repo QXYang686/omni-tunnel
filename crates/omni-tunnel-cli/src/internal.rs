@@ -72,7 +72,7 @@ fn kill_parent() {
 fn kill_parent() {}
 
 fn setup_agent_socket() -> Result<()> {
-    let auth_socket = std::env::var_os("SSH_AUTH_SOCK")
+    let _auth_socket = std::env::var_os("SSH_AUTH_SOCK")
         .filter(|value| !value.is_empty())
         .context("SSH_AUTH_SOCK is not set")?;
     let home = std::env::var_os("HOME")
@@ -94,7 +94,7 @@ fn setup_agent_socket() -> Result<()> {
 
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(&auth_socket, &link)
+        std::os::unix::fs::symlink(&_auth_socket, &link)
             .with_context(|| format!("failed to create symlink {}", link.display()))?;
         Ok(())
     }

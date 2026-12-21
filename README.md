@@ -58,6 +58,12 @@ be replaced independently:
 ./scripts/package.sh aarch64-apple-darwin
 ./scripts/package.sh x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
 ./scripts/package.sh x86_64-pc-windows-gnu aarch64-pc-windows-gnullvm
+
+# Package every supported target from a Linux host.
+./scripts/package.sh \
+  aarch64-apple-darwin \
+  x86_64-pc-windows-gnu aarch64-pc-windows-gnullvm \
+  x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
 ```
 
 `package.sh` takes one or more Rust target triples and creates both the
@@ -78,7 +84,9 @@ The GUI archive contains an `omni-tunnel-gui.app` application bundle. It is
 not code-signed or notarized by this script.
 
 On macOS it uses the native SDK. On other hosts it requires
-`cargo-zigbuild`, `zig`, and the `aarch64-apple-darwin` Rust target.
+`cargo-zigbuild`, `zig`, and the `aarch64-apple-darwin` Rust target. Packaging
+the macOS GUI on a non-macOS host additionally requires a macOS SDK via
+`SDKROOT` (or `DEVELOPER_DIR`).
 
 The supported Windows targets are:
 
