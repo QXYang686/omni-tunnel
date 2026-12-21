@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::cli::{SftpArgs, SftpCommand};
-use crate::runtime::ShutdownSignal;
-use crate::sftp::{GetOptions, PutOptions, SftpClient, get_file, put_file};
-use crate::ssh::Connection;
+use omni_tunnel_core::runtime::ShutdownSignal;
+use omni_tunnel_core::sftp::{GetOptions, PutOptions, SftpClient, get_file, put_file};
+use omni_tunnel_core::ssh::Connection;
 
 #[tracing::instrument(skip_all, name = "sftp", level = "debug")]
 pub async fn run(connection: Connection, args: SftpArgs, _shutdown: ShutdownSignal) -> Result<u8> {

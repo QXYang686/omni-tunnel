@@ -65,12 +65,12 @@ for TARGET in "${TARGETS[@]}"; do
     fi
 
     if [ "$HOST_OS" = "Darwin" ] && [[ "$TARGET" == *-apple-darwin ]]; then
-        cargo build --release --target "$TARGET"
+        cargo build --release --package omni-tunnel-cli --target "$TARGET"
     else
         if [[ "$TARGET" == *-apple-darwin ]]; then
             export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
         fi
-        cargo zigbuild --release --target "$TARGET"
+        cargo zigbuild --release --package omni-tunnel-cli --target "$TARGET"
     fi
 
     case "$TARGET" in

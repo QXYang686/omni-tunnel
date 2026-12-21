@@ -191,7 +191,7 @@ impl Connection {
         .await
     }
 
-    pub(crate) fn endpoint(&self) -> (&str, u16) {
+    pub fn endpoint(&self) -> (&str, u16) {
         (&self.host, self.port)
     }
 
@@ -210,13 +210,13 @@ impl Connection {
             .await
     }
 
-    pub(crate) fn set_remote_helper(&self, helper: RemoteHelper) {
+    pub fn set_remote_helper(&self, helper: RemoteHelper) {
         if let Ok(mut slot) = self.remote_helper.lock() {
             *slot = Some(helper);
         }
     }
 
-    pub(crate) fn remote_helper(&self) -> Option<RemoteHelper> {
+    pub fn remote_helper(&self) -> Option<RemoteHelper> {
         self.remote_helper.lock().ok().and_then(|slot| slot.clone())
     }
 

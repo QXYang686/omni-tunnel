@@ -1,16 +1,6 @@
 mod cli;
-mod commands;
-mod helper;
 mod internal;
-mod proxy;
-mod runtime;
-mod session;
-mod sftp;
-mod spec;
-mod ssh;
-mod stdio;
-mod terminal;
-mod web;
+mod sftp_command;
 
 use std::future::Future;
 use std::io::IsTerminal;
@@ -25,10 +15,11 @@ use tracing::level_filters::LevelFilter;
 use tracing_subscriber::fmt::format::FmtSpan;
 
 use cli::{Cli, Command, parse_destination};
-use commands::{agent, exec, forward, profile, sftp as sftp_command, shell, watchdog};
-use runtime::Shutdown;
-use spec::JumpHosts;
-use ssh::{Connection, auth, jump};
+use omni_tunnel_core::commands::{agent, exec, forward, profile, shell, watchdog};
+use omni_tunnel_core::runtime::{self, Shutdown};
+use omni_tunnel_core::spec::JumpHosts;
+use omni_tunnel_core::ssh::{Connection, auth, jump};
+use omni_tunnel_core::{helper, stdio, terminal};
 
 #[tokio::main]
 async fn main() -> ExitCode {

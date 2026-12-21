@@ -1,17 +1,21 @@
-[package]
-name = "omni-tunnel"
+[workspace]
+members = [
+    "crates/omni-tunnel-core",
+    "crates/omni-tunnel-cli",
+]
+resolver = "2"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 
-[dependencies]
+[workspace.dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+libc = "0.2"
 russh = "0.66.2"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "io-util", "io-std", "sync", "time", "fs"] }
 toml = "1"
 tracing = "0.1"
 tracing-subscriber = "0.3"
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use clap::{ArgGroup, Args, Parser, Subcommand};
 
-use crate::spec::{ForwardRule, JumpHosts};
+use omni_tunnel_core::spec::{ForwardRule, JumpHosts};
 
 #[derive(Debug, Parser)]
 #[command(
