@@ -35,9 +35,12 @@ pub async fn run(
         .context("failed to request shell")?;
 
     let (reader, writer) = channel.split();
-    let resizes = terminal
+    let mut resize_events = terminal
         .as_ref()
         .and_then(|console| console.resize_events());
+    let resizes = resize_events
+        .as_mut()
+        .and_then(|events| events.take_receiver());
     let raw = match terminal {
         Some(console) => console.enable_raw()?,
         None => None,
@@ -48,6 +51,7 @@ pub async fn run(
         stderr,
     } = io;
     let result = run_channel(reader, writer, stdin, stdout, stderr, resizes, shutdown).await;
+    drop(resize_events);
     drop(raw);
     result
 }

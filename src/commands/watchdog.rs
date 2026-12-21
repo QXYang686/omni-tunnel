@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use russh::ChannelMsg;
-use tracing::Instrument;
 
 use crate::runtime::ShutdownSignal;
 use crate::ssh::Connection;
@@ -37,21 +36,8 @@ pub async fn run(
     let (mut reader, writer) = channel.split();
     let heartbeat_interval = Duration::from_secs(interval);
     let ack_timeout = heartbeat_interval.saturating_mul(count.saturating_add(1));
-    let heartbeat_span = tracing::Span::current();
-    let heartbeat = tokio::spawn(
-        async move {
-            let mut ticker = tokio::time::interval(heartbeat_interval);
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                ticker.tick().await;
-                tracing::trace!("sending watchdog heartbeat");
-                if writer.data_bytes(vec![b'\n']).await.is_err() {
-                    break;
-                }
-            }
-        }
-        .instrument(heartbeat_span),
-    );
+    let mut heartbeat = tokio::time::interval(heartbeat_interval);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     let mut errors = Vec::new();
     let mut ack_deadline = tokio::time::Instant::now() + ack_timeout;
@@ -68,6 +54,12 @@ pub async fn run(
                     "remote watchdog stopped responding for {:?}",
                     ack_timeout
                 ));
+            }
+            _ = heartbeat.tick() => {
+                tracing::trace!("sending watchdog heartbeat");
+                if writer.data_bytes(vec![b'\n']).await.is_err() {
+                    tracing::debug!("failed to send watchdog heartbeat");
+                }
             }
             message = reader.wait() => match message {
                 Some(ChannelMsg::Data { data }) if !data.is_empty() => {
@@ -92,7 +84,6 @@ pub async fn run(
         }
     };
 
-    heartbeat.abort();
     result?;
     Ok(0)
 }

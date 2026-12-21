@@ -18,12 +18,12 @@ pub fn terminal_size() -> (u32, u32) {
 }
 
 #[cfg(unix)]
-pub fn resize_events() -> Option<tokio::sync::mpsc::UnboundedReceiver<(u32, u32)>> {
+pub fn resize_events() -> Option<ResizeEvents> {
     use tokio::signal::unix::{SignalKind, signal};
 
     let mut resized = signal(SignalKind::window_change()).ok()?;
     let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         while resized.recv().await.is_some() {
             let (cols, rows) = terminal_size();
             if events.send((cols, rows)).is_err() {
@@ -31,12 +31,32 @@ pub fn resize_events() -> Option<tokio::sync::mpsc::UnboundedReceiver<(u32, u32)
             }
         }
     });
-    Some(receiver)
+    Some(ResizeEvents {
+        receiver: Some(receiver),
+        abort_handle: task.abort_handle(),
+    })
 }
 
 #[cfg(not(unix))]
-pub fn resize_events() -> Option<tokio::sync::mpsc::UnboundedReceiver<(u32, u32)>> {
+pub fn resize_events() -> Option<ResizeEvents> {
     None
+}
+
+pub struct ResizeEvents {
+    receiver: Option<tokio::sync::mpsc::UnboundedReceiver<(u32, u32)>>,
+    abort_handle: tokio::task::AbortHandle,
+}
+
+impl ResizeEvents {
+    pub fn take_receiver(&mut self) -> Option<tokio::sync::mpsc::UnboundedReceiver<(u32, u32)>> {
+        self.receiver.take()
+    }
+}
+
+impl Drop for ResizeEvents {
+    fn drop(&mut self) {
+        self.abort_handle.abort();
+    }
 }
 
 /// Local console used by the CLI's interactive shell.
@@ -52,7 +72,7 @@ impl Console {
         RawTerminal::enable()
     }
 
-    pub fn resize_events(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<(u32, u32)>> {
+    pub fn resize_events(&self) -> Option<ResizeEvents> {
         resize_events()
     }
 }

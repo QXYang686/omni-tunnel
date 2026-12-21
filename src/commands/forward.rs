@@ -5,6 +5,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt, BufStream};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
+use tracing::Instrument;
 
 use crate::proxy;
 use crate::runtime::ShutdownSignal;
@@ -45,7 +46,7 @@ pub async fn run(
     mut shutdown: ShutdownSignal,
 ) -> Result<u8> {
     let (pending_tx, mut pending_rx) = mpsc::unbounded_channel::<PendingLocal>();
-    let mut listener_tasks = Vec::new();
+    let mut listener_tasks = JoinSet::new();
 
     for rule in local {
         let (bind_address, bind_port) = match &rule {
@@ -74,20 +75,28 @@ pub async fn run(
 
                 let tx = pending_tx.clone();
                 let target = spec;
-                listener_tasks.push(tokio::spawn(async move {
-                    while let Ok((stream, peer)) = listener.accept().await {
-                        if tx
-                            .send(PendingLocal::Fixed {
-                                stream,
-                                peer,
-                                spec: target.clone(),
-                            })
-                            .is_err()
-                        {
-                            break;
+                let span = tracing::debug_span!(
+                    "local_forward_listener",
+                    address = %local_address,
+                    kind = "tcp"
+                );
+                listener_tasks.spawn(
+                    async move {
+                        while let Ok((stream, peer)) = listener.accept().await {
+                            if tx
+                                .send(PendingLocal::Fixed {
+                                    stream,
+                                    peer,
+                                    spec: target.clone(),
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
                         }
                     }
-                }));
+                    .instrument(span),
+                );
             }
             ForwardRule::Proxy(spec) => {
                 stderr
@@ -102,20 +111,28 @@ pub async fn run(
 
                 let tx = pending_tx.clone();
                 let target = spec;
-                listener_tasks.push(tokio::spawn(async move {
-                    while let Ok((stream, peer)) = listener.accept().await {
-                        if tx
-                            .send(PendingLocal::Proxy {
-                                stream,
-                                peer,
-                                spec: target.clone(),
-                            })
-                            .is_err()
-                        {
-                            break;
+                let span = tracing::debug_span!(
+                    "local_forward_listener",
+                    address = %local_address,
+                    kind = "proxy"
+                );
+                listener_tasks.spawn(
+                    async move {
+                        while let Ok((stream, peer)) = listener.accept().await {
+                            if tx
+                                .send(PendingLocal::Proxy {
+                                    stream,
+                                    peer,
+                                    spec: target.clone(),
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
                         }
                     }
-                }));
+                    .instrument(span),
+                );
             }
             ForwardRule::Web(spec) => {
                 stderr
@@ -127,20 +144,28 @@ pub async fn run(
 
                 let tx = pending_tx.clone();
                 let target = spec;
-                listener_tasks.push(tokio::spawn(async move {
-                    while let Ok((stream, peer)) = listener.accept().await {
-                        if tx
-                            .send(PendingLocal::Web {
-                                stream,
-                                peer,
-                                spec: target.clone(),
-                            })
-                            .is_err()
-                        {
-                            break;
+                let span = tracing::debug_span!(
+                    "local_forward_listener",
+                    address = %local_address,
+                    kind = "web"
+                );
+                listener_tasks.spawn(
+                    async move {
+                        while let Ok((stream, peer)) = listener.accept().await {
+                            if tx
+                                .send(PendingLocal::Web {
+                                    stream,
+                                    peer,
+                                    spec: target.clone(),
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
                         }
                     }
-                }));
+                    .instrument(span),
+                );
             }
         }
     }
@@ -150,7 +175,7 @@ pub async fn run(
         match rule {
             ForwardRule::Tcp(spec) => {
                 if spec.bind_port != 0 {
-                    connection.add_remote_forward(spec.clone());
+                    connection.add_remote_forward(spec.clone()).await?;
                 }
 
                 let returned_port = connection
@@ -167,7 +192,7 @@ pub async fn run(
                         .context("remote forward returned an invalid port")?;
                     let mut rule = spec.clone();
                     rule.bind_port = port;
-                    connection.add_remote_forward(rule);
+                    connection.add_remote_forward(rule).await?;
                     port
                 } else {
                     spec.bind_port
@@ -184,7 +209,7 @@ pub async fn run(
             }
             ForwardRule::Proxy(spec) => {
                 if spec.bind_port != 0 {
-                    connection.add_remote_proxy(spec.clone());
+                    connection.add_remote_proxy(spec.clone()).await?;
                 }
 
                 let returned_port = connection
@@ -201,7 +226,7 @@ pub async fn run(
                         .context("remote forward returned an invalid port")?;
                     let mut rule = spec.clone();
                     rule.bind_port = port;
-                    connection.add_remote_proxy(rule);
+                    connection.add_remote_proxy(rule).await?;
                     port
                 } else {
                     spec.bind_port
@@ -217,7 +242,7 @@ pub async fn run(
                     .await?;
             }
             ForwardRule::Web(spec) => {
-                connection.add_remote_web(spec.clone());
+                connection.add_remote_web(spec.clone()).await?;
                 connection
                     .tcpip_forward(&spec.bind_address, spec.bind_port)
                     .await
@@ -244,6 +269,11 @@ pub async fn run(
     loop {
         tokio::select! {
             _ = shutdown.cancelled() => break,
+            Some(result) = listener_tasks.join_next(), if !listener_tasks.is_empty() => {
+                if let Err(err) = result {
+                    tracing::warn!(error = %err, "local listener task failed");
+                }
+            }
             Some(_) = pump_tasks.join_next(), if !pump_tasks.is_empty() => {}
             Some(pending) = pending_rx.recv() => {
                 match pending {
@@ -258,15 +288,23 @@ pub async fn run(
                             .await;
                         match channel {
                             Ok(channel) => {
-                                pump_tasks.spawn(async move {
-                                    let mut stream = stream;
-                                    let mut channel_stream = channel.into_stream();
-                                    let _ = tokio::io::copy_bidirectional(
-                                        &mut stream,
-                                        &mut channel_stream,
-                                    )
-                                    .await;
-                                });
+                                let span = tracing::debug_span!(
+                                    "local_forward_connection",
+                                    host = %spec.host,
+                                    port = spec.host_port
+                                );
+                                pump_tasks.spawn(
+                                    async move {
+                                        let mut stream = stream;
+                                        let mut channel_stream = channel.into_stream();
+                                        let _ = tokio::io::copy_bidirectional(
+                                            &mut stream,
+                                            &mut channel_stream,
+                                        )
+                                        .await;
+                                    }
+                                    .instrument(span),
+                                );
                             }
                             Err(err) => {
                                 tracing::warn!(
@@ -280,31 +318,39 @@ pub async fn run(
                     }
                     PendingLocal::Proxy { stream, peer, spec } => {
                         let connection = connection.clone();
-                        pump_tasks.spawn(async move {
-                            if let Err(err) =
-                                serve_local_proxy(connection, stream, peer, spec).await
-                            {
-                                tracing::warn!(error = %err, "local proxy connection failed");
+                        let span = tracing::Span::current();
+                        pump_tasks.spawn(
+                            async move {
+                                if let Err(err) =
+                                    serve_local_proxy(connection, stream, peer, spec).await
+                                {
+                                    tracing::warn!(error = %err, "local proxy connection failed");
+                                }
                             }
-                        });
+                            .instrument(span),
+                        );
                     }
                     PendingLocal::Web { stream, peer, spec } => {
                         let connection = connection.clone();
-                        pump_tasks.spawn(async move {
-                            if let Err(err) = serve_local_web(connection, stream, peer, spec).await
-                            {
-                                tracing::warn!(error = %err, "local web connection failed");
+                        let span = tracing::Span::current();
+                        pump_tasks.spawn(
+                            async move {
+                                if let Err(err) =
+                                    serve_local_web(connection, stream, peer, spec).await
+                                {
+                                    tracing::warn!(error = %err, "local web connection failed");
+                                }
                             }
-                        });
+                            .instrument(span),
+                        );
                     }
                 }
             }
         }
     }
 
-    for task in listener_tasks {
-        task.abort();
-    }
+    listener_tasks.abort_all();
+    while listener_tasks.join_next().await.is_some() {}
     pump_tasks.abort_all();
     while pump_tasks.join_next().await.is_some() {}
     Ok(0)

@@ -1,42 +1,39 @@
-use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use russh::client;
 use russh::keys::PublicKeyOrCertificate;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 
 use crate::helper::RemoteHelper;
-use crate::spec::{
-    ForwardSpec, ProxyForwardSpec, WebForwardSpec, find_remote_proxy, find_remote_target,
-    find_remote_web,
-};
+use crate::spec::{ForwardSpec, ProxyForwardSpec, WebForwardSpec};
 
 pub mod agent;
 pub mod auth;
 pub mod jump;
+pub mod supervisor;
+
+use supervisor::ConnectionEvent;
 
 struct Client {
-    state: Arc<ClientState>,
+    events: mpsc::Sender<ConnectionEvent>,
 }
 
-struct ClientState {
-    agent_forwarder: OnceLock<Arc<agent::AgentForwarder>>,
-    remote_forwards: StdMutex<Vec<ForwardSpec>>,
-    remote_proxies: StdMutex<Vec<ProxyForwardSpec>>,
-    remote_web: StdMutex<Vec<WebForwardSpec>>,
-    remote_helper: StdMutex<Option<RemoteHelper>>,
-}
-
-fn new_client_state() -> Arc<ClientState> {
-    Arc::new(ClientState {
-        agent_forwarder: OnceLock::new(),
-        remote_forwards: StdMutex::new(Vec::new()),
-        remote_proxies: StdMutex::new(Vec::new()),
-        remote_web: StdMutex::new(Vec::new()),
-        remote_helper: StdMutex::new(None),
-    })
+impl Client {
+    async fn send_event(&self, event: ConnectionEvent) {
+        if let Err(err) = self.events.send(event).await {
+            tracing::debug!("connection supervisor is no longer accepting events");
+            match err.0 {
+                ConnectionEvent::AgentForwardChannel { reply, .. }
+                | ConnectionEvent::ForwardedTcpipChannel { reply, .. } => {
+                    reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 impl client::Handler for Client {
@@ -56,12 +53,8 @@ impl client::Handler for Client {
         reply: russh::client::ChannelOpenHandle,
         _session: &mut russh::client::Session,
     ) -> Result<(), Self::Error> {
-        reply.accept().await;
-        if let Some(agent) = self.state.agent_forwarder.get().cloned() {
-            tokio::spawn(async move {
-                let _ = agent.serve_channel(channel).await;
-            });
-        }
+        self.send_event(ConnectionEvent::AgentForwardChannel { channel, reply })
+            .await;
         Ok(())
     }
 
@@ -75,82 +68,13 @@ impl client::Handler for Client {
         reply: russh::client::ChannelOpenHandle,
         _session: &mut russh::client::Session,
     ) -> Result<(), Self::Error> {
-        let target = self
-            .state
-            .remote_forwards
-            .lock()
-            .ok()
-            .and_then(|rules| find_remote_target(&rules, connected_address, connected_port));
-
-        if let Some((host, port)) = target {
-            tokio::spawn(async move {
-                match tokio::net::TcpStream::connect((host.as_str(), port)).await {
-                    Ok(mut stream) => {
-                        reply.accept().await;
-                        let mut channel_stream = channel.into_stream();
-                        let _ =
-                            tokio::io::copy_bidirectional(&mut stream, &mut channel_stream).await;
-                    }
-                    Err(err) => {
-                        tracing::warn!(
-                            host = %host,
-                            port,
-                            error = %err,
-                            "remote forwarded target connection failed"
-                        );
-                        reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
-                    }
-                }
-            });
-            return Ok(());
-        }
-
-        let proxy = self
-            .state
-            .remote_proxies
-            .lock()
-            .ok()
-            .and_then(|rules| find_remote_proxy(&rules, connected_address, connected_port));
-
-        if let Some(proxy) = proxy {
-            tokio::spawn(async move {
-                reply.accept().await;
-                let stream = channel.into_stream();
-                if let Err(err) = crate::proxy::serve_reverse(stream, proxy.protocol).await {
-                    tracing::warn!(
-                        protocol = %proxy.protocol,
-                        error = %err,
-                        "remote proxy connection failed"
-                    );
-                }
-            });
-            return Ok(());
-        }
-
-        let web = self
-            .state
-            .remote_web
-            .lock()
-            .ok()
-            .and_then(|rules| find_remote_web(&rules, connected_address, connected_port));
-
-        let Some(web) = web else {
-            reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
-            return Ok(());
-        };
-
-        tokio::spawn(async move {
-            reply.accept().await;
-            let stream = channel.into_stream();
-            if let Err(err) = crate::web::serve_reverse(stream, web.bind_port).await {
-                tracing::warn!(
-                    port = web.bind_port,
-                    error = %err,
-                    "remote web connection failed"
-                );
-            }
-        });
-
+        self.send_event(ConnectionEvent::ForwardedTcpipChannel {
+            channel,
+            reply,
+            connected_address: connected_address.to_owned(),
+            connected_port,
+        })
+        .await;
         Ok(())
     }
 }
@@ -159,10 +83,12 @@ impl client::Handler for Client {
 /// A connected SSH client that has not authenticated yet.
 pub struct Connection {
     handle: Arc<AsyncMutex<client::Handle<Client>>>,
+    events: mpsc::Sender<ConnectionEvent>,
+    _supervisor: Arc<supervisor::SupervisorGuard>,
     host: String,
     port: u16,
-    state: Arc<ClientState>,
     jumps: Vec<Connection>,
+    remote_helper: Arc<StdMutex<Option<RemoteHelper>>>,
 }
 
 impl Connection {
@@ -170,20 +96,23 @@ impl Connection {
     #[tracing::instrument(skip_all, fields(host = %host, port = port), level = "debug")]
     pub async fn connect(host: &str, port: u16) -> Result<Self> {
         let config = Arc::new(client::Config::default());
-        let state = new_client_state();
+        let (events, receiver) = mpsc::channel(64);
         let client = Client {
-            state: state.clone(),
+            events: events.clone(),
         };
         let handle = client::connect(config, (host, port), client)
             .await
             .with_context(|| format!("failed to connect to {host}:{port}"))?;
+        let supervisor = supervisor::spawn_supervisor(receiver);
 
         Ok(Self {
             handle: Arc::new(AsyncMutex::new(handle)),
+            events,
+            _supervisor: supervisor,
             host: host.to_owned(),
             port,
-            state,
             jumps: Vec::new(),
+            remote_helper: Arc::new(StdMutex::new(None)),
         })
     }
 
@@ -193,20 +122,23 @@ impl Connection {
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         let config = Arc::new(client::Config::default());
-        let state = new_client_state();
+        let (events, receiver) = mpsc::channel(64);
         let client = Client {
-            state: state.clone(),
+            events: events.clone(),
         };
         let handle = client::connect_stream(config, stream, client)
             .await
             .with_context(|| format!("failed to connect to {host}:{port} through jump host"))?;
+        let supervisor = supervisor::spawn_supervisor(receiver);
 
         Ok(Self {
             handle: Arc::new(AsyncMutex::new(handle)),
+            events,
+            _supervisor: supervisor,
             host: host.to_owned(),
             port,
-            state,
             jumps: Vec::new(),
+            remote_helper: Arc::new(StdMutex::new(None)),
         })
     }
 
@@ -225,44 +157,67 @@ impl Connection {
         self.jumps = jumps;
     }
 
-    pub(crate) fn set_agent_forwarder(&self, forwarder: agent::AgentForwarder) {
-        let _ = self.state.agent_forwarder.set(Arc::new(forwarder));
+    async fn request(
+        &self,
+        make_event: impl FnOnce(oneshot::Sender<()>) -> ConnectionEvent,
+    ) -> Result<()> {
+        let (done, wait) = oneshot::channel();
+        self.events
+            .send(make_event(done))
+            .await
+            .context("connection supervisor is no longer running")?;
+        wait.await
+            .context("connection supervisor stopped before acknowledging request")?;
+        Ok(())
+    }
+
+    async fn shutdown_supervisor(&self) {
+        let (done, wait) = oneshot::channel();
+        if self
+            .events
+            .send(ConnectionEvent::Shutdown { done })
+            .await
+            .is_ok()
+        {
+            let _ = wait.await;
+        }
+    }
+
+    pub(crate) async fn set_agent_forwarder(&self, forwarder: agent::AgentForwarder) -> Result<()> {
+        self.request(|done| ConnectionEvent::SetAgentForwarder {
+            forwarder: Arc::new(forwarder),
+            done,
+        })
+        .await
     }
 
     pub(crate) fn endpoint(&self) -> (&str, u16) {
         (&self.host, self.port)
     }
 
-    pub(crate) fn add_remote_forward(&self, rule: ForwardSpec) {
-        if let Ok(mut rules) = self.state.remote_forwards.lock() {
-            rules.push(rule);
-        }
+    pub(crate) async fn add_remote_forward(&self, rule: ForwardSpec) -> Result<()> {
+        self.request(|done| ConnectionEvent::AddRemoteForward { rule, done })
+            .await
     }
 
-    pub(crate) fn add_remote_proxy(&self, proxy: ProxyForwardSpec) {
-        if let Ok(mut proxies) = self.state.remote_proxies.lock() {
-            proxies.push(proxy);
-        }
+    pub(crate) async fn add_remote_proxy(&self, proxy: ProxyForwardSpec) -> Result<()> {
+        self.request(|done| ConnectionEvent::AddRemoteProxy { proxy, done })
+            .await
     }
 
-    pub(crate) fn add_remote_web(&self, web: WebForwardSpec) {
-        if let Ok(mut rules) = self.state.remote_web.lock() {
-            rules.push(web);
-        }
+    pub(crate) async fn add_remote_web(&self, spec: WebForwardSpec) -> Result<()> {
+        self.request(|done| ConnectionEvent::AddRemoteWeb { spec, done })
+            .await
     }
 
     pub(crate) fn set_remote_helper(&self, helper: RemoteHelper) {
-        if let Ok(mut slot) = self.state.remote_helper.lock() {
+        if let Ok(mut slot) = self.remote_helper.lock() {
             *slot = Some(helper);
         }
     }
 
     pub(crate) fn remote_helper(&self) -> Option<RemoteHelper> {
-        self.state
-            .remote_helper
-            .lock()
-            .ok()
-            .and_then(|slot| slot.clone())
+        self.remote_helper.lock().ok().and_then(|slot| slot.clone())
     }
 
     #[tracing::instrument(skip(self), level = "debug")]
@@ -317,26 +272,28 @@ impl Connection {
         loop {
             if self.handle.lock().await.is_closed() {
                 tracing::debug!("SSH connection closed");
+                self.shutdown_supervisor().await;
                 bail!("connection closed by {}:{}", self.host, self.port);
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
 
-    #[tracing::instrument(skip(self), fields(host = %self.host, port = self.port), level = "debug")]
-    pub async fn disconnect(&self) {
+    async fn disconnect_handle(&self) {
         let handle = self.handle.lock().await;
         handle
             .disconnect(russh::Disconnect::ByApplication, "", "en")
             .await
             .ok();
-        drop(handle);
+    }
+
+    #[tracing::instrument(skip(self), fields(host = %self.host, port = self.port), level = "debug")]
+    pub async fn disconnect(&self) {
+        self.shutdown_supervisor().await;
+        self.disconnect_handle().await;
         for jump in &self.jumps {
-            let handle = jump.handle.lock().await;
-            handle
-                .disconnect(russh::Disconnect::ByApplication, "", "en")
-                .await
-                .ok();
+            jump.shutdown_supervisor().await;
+            jump.disconnect_handle().await;
         }
     }
 }

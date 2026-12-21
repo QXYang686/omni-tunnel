@@ -1,6 +1,8 @@
 use anyhow::{Context, Result, bail};
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::task::JoinSet;
+use tracing::Instrument;
 
 use crate::runtime::ShutdownSignal;
 
@@ -31,56 +33,66 @@ where
     E: AsyncWrite + Unpin,
 {
     let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel::<WriterEvent>();
+    let mut child_tasks = JoinSet::new();
 
     let stdin_tx = events_tx.clone();
-    let stdin_task = tokio::spawn(async move {
-        let mut buf = [0u8; 8192];
-        loop {
-            match stdin.read(&mut buf).await {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if stdin_tx.send(WriterEvent::Data(buf[..n].to_vec())).is_err() {
-                        return;
+    child_tasks.spawn(
+        async move {
+            let mut buf = [0u8; 8192];
+            loop {
+                match stdin.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if stdin_tx.send(WriterEvent::Data(buf[..n].to_vec())).is_err() {
+                            return;
+                        }
                     }
                 }
             }
+            let _ = stdin_tx.send(WriterEvent::Eof);
         }
-        let _ = stdin_tx.send(WriterEvent::Eof);
-    });
+        .instrument(tracing::debug_span!("session_stdin")),
+    );
 
-    let resize_task = resizes.map(|mut resize_rx| {
+    if let Some(mut resize_rx) = resizes {
         let events = events_tx.clone();
-        tokio::spawn(async move {
-            while let Some((cols, rows)) = resize_rx.recv().await {
-                if events.send(WriterEvent::Resize { cols, rows }).is_err() {
-                    break;
+        child_tasks.spawn(
+            async move {
+                while let Some((cols, rows)) = resize_rx.recv().await {
+                    if events.send(WriterEvent::Resize { cols, rows }).is_err() {
+                        break;
+                    }
                 }
             }
-        })
-    });
+            .instrument(tracing::debug_span!("session_resize")),
+        );
+    }
     drop(events_tx);
 
-    let writer_task = tokio::spawn(async move {
-        while let Some(event) = events_rx.recv().await {
-            match event {
-                WriterEvent::Data(chunk) => {
-                    if writer.data_bytes(chunk).await.is_err() {
-                        return;
+    child_tasks.spawn(
+        async move {
+            while let Some(event) = events_rx.recv().await {
+                match event {
+                    WriterEvent::Data(chunk) => {
+                        if writer.data_bytes(chunk).await.is_err() {
+                            return;
+                        }
                     }
-                }
-                WriterEvent::Eof => {
-                    if writer.eof().await.is_err() {
-                        return;
+                    WriterEvent::Eof => {
+                        if writer.eof().await.is_err() {
+                            return;
+                        }
                     }
-                }
-                WriterEvent::Resize { cols, rows } => {
-                    if writer.window_change(cols, rows, 0, 0).await.is_err() {
-                        return;
+                    WriterEvent::Resize { cols, rows } => {
+                        if writer.window_change(cols, rows, 0, 0).await.is_err() {
+                            return;
+                        }
                     }
                 }
             }
         }
-    });
+        .instrument(tracing::debug_span!("session_writer")),
+    );
 
     let mut exit_status = None;
     let mut exit_signal = false;
@@ -130,10 +142,13 @@ where
     }
     .await;
 
-    writer_task.abort();
-    stdin_task.abort();
-    if let Some(task) = resize_task {
-        task.abort();
+    child_tasks.abort_all();
+    while let Some(result) = child_tasks.join_next().await {
+        if let Err(err) = result
+            && !err.is_cancelled()
+        {
+            tracing::warn!(error = %err, "session I/O task failed");
+        }
     }
     pump_result?;
 

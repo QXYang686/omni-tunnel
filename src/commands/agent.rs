@@ -29,7 +29,7 @@ pub async fn run(
     mut shutdown: ShutdownSignal,
 ) -> Result<u8> {
     let forwarder = AgentForwarder::load(&identity_files, use_local_agent)?;
-    connection.set_agent_forwarder(forwarder);
+    connection.set_agent_forwarder(forwarder).await?;
     let helper = connection.remote_helper();
     tracing::debug!(
         using_helper = helper.is_some(),
