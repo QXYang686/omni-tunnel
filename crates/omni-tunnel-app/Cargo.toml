@@ -1,0 +1,12 @@
+[package]
+name = "omni-tunnel-app"
+version.workspace = true
+edition.workspace = true
+description = "UI-agnostic state and process controller for omni-tunnel"
+
+[dependencies]
+anyhow.workspace = true
+omni-tunnel-core = { path = "../omni-tunnel-core" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

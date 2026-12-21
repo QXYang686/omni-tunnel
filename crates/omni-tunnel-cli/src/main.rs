@@ -2,11 +2,10 @@ mod cli;
 mod internal;
 mod sftp_command;
 
-use std::future::Future;
 use std::io::IsTerminal;
-use std::path::PathBuf;
-use std::pin::Pin;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
@@ -16,10 +15,10 @@ use tracing_subscriber::fmt::format::FmtSpan;
 
 use cli::{Cli, Command, parse_destination};
 use omni_tunnel_core::commands::{agent, exec, forward, profile, shell, watchdog};
-use omni_tunnel_core::runtime::{self, Shutdown};
-use omni_tunnel_core::spec::JumpHosts;
-use omni_tunnel_core::ssh::{Connection, auth, jump};
-use omni_tunnel_core::{helper, stdio, terminal};
+use omni_tunnel_core::connect::{ConnectionTarget, connector, establish_connection};
+use omni_tunnel_core::runtime::{self, Reporter, Shutdown};
+use omni_tunnel_core::ssh::auth;
+use omni_tunnel_core::{stdio, terminal};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -49,53 +48,22 @@ fn init_tracing(verbosity: u8) {
         .init();
 }
 
-#[derive(Clone)]
-struct ConnectionTarget {
-    host: String,
-    port: u16,
-    user: String,
-    identity_file: Vec<PathBuf>,
-    password: Option<String>,
-    jump: Option<JumpHosts>,
-    remote_helper: Option<PathBuf>,
-}
+struct StderrReporter;
 
-async fn establish_connection(target: &ConnectionTarget) -> Result<Connection> {
-    let connection = jump::connect_target(
-        &target.host,
-        target.port,
-        &target.user,
-        target.jump.as_ref(),
-        &target.identity_file,
-        target.password.as_deref(),
-    )
-    .await?;
-    auth::authenticate(
-        &connection,
-        &target.user,
-        &target.identity_file,
-        target.password.as_deref(),
-    )
-    .await?;
-    tracing::info!(
-        host = %target.host,
-        port = target.port,
-        user = %target.user,
-        "SSH connection ready"
-    );
-    if let Some(path) = &target.remote_helper {
-        let helper = helper::upload(&connection, path).await?;
-        connection.set_remote_helper(helper);
+impl Reporter for StderrReporter {
+    fn reconnecting(&self, delay: Duration) {
+        eprintln!(
+            "omni-tunnel: connection lost; reconnecting in {:.1}s",
+            delay.as_secs_f64()
+        );
     }
-    Ok(connection)
-}
 
-type ConnectFuture = Pin<Box<dyn Future<Output = Result<Connection>>>>;
+    fn reconnected(&self) {
+        eprintln!("omni-tunnel: reconnected");
+    }
 
-fn connector(target: ConnectionTarget) -> impl FnMut() -> ConnectFuture {
-    move || {
-        let target = target.clone();
-        Box::pin(async move { establish_connection(&target).await })
+    fn reconnect_failed(&self, error: &anyhow::Error) {
+        eprintln!("omni-tunnel: reconnect failed: {error:#}");
     }
 }
 
@@ -179,30 +147,37 @@ async fn run(cli: Cli) -> Result<u8> {
         jump,
         remote_helper,
     };
+    let reporter: Arc<dyn Reporter> = Arc::new(StderrReporter);
 
     match cli.command {
         None => {
             let connect = connector(target.clone());
             let idle_user = user.clone();
-            runtime::run_persistent(connect, move |connection, mut shutdown| {
-                let user = idle_user.clone();
-                async move {
-                    let mut stderr = tokio::io::stderr();
-                    let (host, port) = {
-                        let (host, port) = connection.endpoint();
-                        (host.to_owned(), port)
-                    };
-                    stderr
-                        .write_all(
-                            format!("connected to {user}@{host}:{port} (press Ctrl-C to exit)\n")
+            runtime::run_persistent(
+                connect,
+                move |connection, mut shutdown| {
+                    let user = idle_user.clone();
+                    async move {
+                        let mut stderr = tokio::io::stderr();
+                        let (host, port) = {
+                            let (host, port) = connection.endpoint();
+                            (host.to_owned(), port)
+                        };
+                        stderr
+                            .write_all(
+                                format!(
+                                    "connected to {user}@{host}:{port} (press Ctrl-C to exit)\n"
+                                )
                                 .as_bytes(),
-                        )
-                        .await?;
-                    stderr.flush().await?;
-                    shutdown.cancelled().await;
-                    Ok(0)
-                }
-            })
+                            )
+                            .await?;
+                        stderr.flush().await?;
+                        shutdown.cancelled().await;
+                        Ok(0)
+                    }
+                },
+                reporter.clone(),
+            )
             .await
         }
         Some(Command::Exec(args)) => {
@@ -236,43 +211,55 @@ async fn run(cli: Cli) -> Result<u8> {
             let identity_file = args.identity_file;
             let use_local_agent = args.agent;
             let agent_user = user.clone();
-            runtime::run_persistent(connect, move |connection, shutdown| {
-                let identity_file = identity_file.clone();
-                let user = agent_user.clone();
-                async move {
-                    agent::run(
-                        connection,
-                        identity_file,
-                        use_local_agent,
-                        user,
-                        tokio::io::stderr(),
-                        shutdown,
-                    )
-                    .await
-                }
-            })
+            runtime::run_persistent(
+                connect,
+                move |connection, shutdown| {
+                    let identity_file = identity_file.clone();
+                    let user = agent_user.clone();
+                    async move {
+                        agent::run(
+                            connection,
+                            identity_file,
+                            use_local_agent,
+                            user,
+                            tokio::io::stderr(),
+                            shutdown,
+                        )
+                        .await
+                    }
+                },
+                reporter.clone(),
+            )
             .await
         }
         Some(Command::Forward(args)) => {
             let connect = connector(target.clone());
             let local = args.local;
             let remote = args.remote;
-            runtime::run_persistent(connect, move |connection, shutdown| {
-                let local = local.clone();
-                let remote = remote.clone();
-                async move {
-                    forward::run(connection, local, remote, tokio::io::stderr(), shutdown).await
-                }
-            })
+            runtime::run_persistent(
+                connect,
+                move |connection, shutdown| {
+                    let local = local.clone();
+                    let remote = remote.clone();
+                    async move {
+                        forward::run(connection, local, remote, tokio::io::stderr(), shutdown).await
+                    }
+                },
+                reporter.clone(),
+            )
             .await
         }
         Some(Command::Watchdog(args)) => {
             let connect = connector(target.clone());
             let interval = args.interval.get();
             let count = args.count;
-            runtime::run_persistent(connect, move |connection, shutdown| async move {
-                watchdog::run(connection, interval, count, shutdown).await
-            })
+            runtime::run_persistent(
+                connect,
+                move |connection, shutdown| async move {
+                    watchdog::run(connection, interval, count, shutdown).await
+                },
+                reporter.clone(),
+            )
             .await
         }
         Some(Command::Profile(_)) => {
@@ -280,11 +267,17 @@ async fn run(cli: Cli) -> Result<u8> {
             let connect = connector(target.clone());
             let tasks = profile.tasks;
             let profile_user = user.clone();
+            let profile_io = profile::ProfileIo::stdio();
+            let profile_reporter = reporter.clone();
             runtime::run_persistent(connect, move |connection, shutdown| {
                 let tasks = tasks.clone();
                 let user = profile_user.clone();
-                async move { profile::run(connection, tasks, user, shutdown).await }
-            })
+                let io = profile_io.clone();
+                let reporter = profile_reporter.clone();
+                async move {
+                    profile::run(connection, tasks, user, io, reporter, shutdown).await
+                }
+            }, reporter.clone())
             .await
         }
         Some(Command::Sftp(args)) => {

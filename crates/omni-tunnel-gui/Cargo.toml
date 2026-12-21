@@ -1,0 +1,14 @@
+[package]
+name = "omni-tunnel-gui"
+version.workspace = true
+edition.workspace = true
+description = "Native desktop tray application for omni-tunnel"
+
+[[bin]]
+name = "omni-tunnel-gui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+omni-tunnel-ui-egui = { path = "../omni-tunnel-ui-egui" }
+single-instance = "0.3.3"

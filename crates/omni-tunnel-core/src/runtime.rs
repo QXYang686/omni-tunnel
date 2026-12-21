@@ -15,6 +15,18 @@ pub struct Shutdown {
     tx: Arc<watch::Sender<bool>>,
 }
 
+/// Receives user-visible runtime events without depending on a particular
+/// frontend. The CLI prints these to stderr; the GUI forwards them to its
+/// event loop.
+pub trait Reporter: Send + Sync + 'static {
+    fn connected(&self) {}
+    fn reconnecting(&self, delay: Duration);
+    fn reconnected(&self);
+    fn reconnect_failed(&self, error: &anyhow::Error);
+    fn task_started(&self, _label: &str, _kind: &str) {}
+    fn task_finished(&self, _label: &str, _result: &Result<u8, String>) {}
+}
+
 impl Shutdown {
     pub fn new() -> Self {
         let (tx, _) = watch::channel(false);
@@ -29,6 +41,12 @@ impl Shutdown {
 
     pub fn cancel(&self) {
         let _ = self.tx.send(true);
+    }
+}
+
+impl Default for Shutdown {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -110,7 +128,11 @@ enum AttemptResult {
 /// connection is lost. Only failures after a successful initial connection
 /// trigger reconnects.
 #[tracing::instrument(skip_all, level = "debug")]
-pub async fn run_persistent<C, CF, S, SF>(mut connect: C, mut start: S) -> Result<u8>
+pub async fn run_persistent<C, CF, S, SF>(
+    mut connect: C,
+    mut start: S,
+    reporter: Arc<dyn Reporter>,
+) -> Result<u8>
 where
     C: FnMut() -> CF,
     CF: Future<Output = Result<Connection>>,
@@ -126,6 +148,7 @@ where
         }
         result = connect() => result?,
     };
+    reporter.connected();
     let mut retry_delay = INITIAL_RETRY_DELAY;
 
     loop {
@@ -214,10 +237,7 @@ where
 
         loop {
             tracing::debug!(delay = ?retry_delay, "waiting before reconnecting");
-            eprintln!(
-                "omni-tunnel: connection lost; reconnecting in {:.1}s",
-                retry_delay.as_secs_f64()
-            );
+            reporter.reconnecting(retry_delay);
             tokio::select! {
                 _ = &mut ctrl_c => {
                     tracing::debug!("Ctrl-C received while waiting to reconnect");
@@ -237,14 +257,14 @@ where
             match result {
                 Ok(new_connection) => {
                     tracing::info!("reconnected");
-                    eprintln!("omni-tunnel: reconnected");
+                    reporter.reconnected();
                     retry_delay = INITIAL_RETRY_DELAY;
                     connection = new_connection;
                     break;
                 }
                 Err(err) => {
                     tracing::debug!(error = %err, "reconnect attempt failed");
-                    eprintln!("omni-tunnel: reconnect failed: {err:#}");
+                    reporter.reconnect_failed(&err);
                 }
             }
         }

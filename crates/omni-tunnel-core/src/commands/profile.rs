@@ -1,13 +1,15 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
+use tokio::io::AsyncWrite;
 use tokio::task::JoinSet;
 use tracing::Instrument;
 
 use super::{agent, exec, forward, shell, watchdog};
-use crate::runtime::{Shutdown, ShutdownSignal};
+use crate::runtime::{Reporter, Shutdown, ShutdownSignal};
 use crate::spec::{ForwardRule, JumpHosts};
 use crate::ssh::Connection;
 use crate::stdio::IoStreams;
@@ -15,6 +17,50 @@ use crate::terminal::Console;
 
 const DEFAULT_WATCHDOG_INTERVAL: u64 = 5;
 const DEFAULT_WATCHDOG_COUNT: u32 = 3;
+
+pub type IoStreamsFactory = Arc<dyn Fn() -> IoStreams + Send + Sync>;
+pub type StderrFactory = Arc<dyn Fn() -> Box<dyn AsyncWrite + Unpin + Send> + Send + Sync>;
+
+/// Supplies the task-local I/O used by profile tasks.
+///
+/// The CLI uses the process stdio and stderr. The GUI can supply empty stdin
+/// and writers that forward captured output to its log view.
+#[derive(Clone)]
+pub struct ProfileIo {
+    stdio: IoStreamsFactory,
+    stderr: StderrFactory,
+    use_console: bool,
+}
+
+impl ProfileIo {
+    pub fn stdio() -> Self {
+        Self {
+            stdio: Arc::new(IoStreams::stdio),
+            stderr: Arc::new(|| Box::new(tokio::io::stderr())),
+            use_console: true,
+        }
+    }
+
+    pub fn new(stdio: IoStreamsFactory, stderr: StderrFactory, use_console: bool) -> Self {
+        Self {
+            stdio,
+            stderr,
+            use_console,
+        }
+    }
+
+    fn make_stdio(&self) -> IoStreams {
+        (self.stdio)()
+    }
+
+    fn make_stderr(&self) -> Box<dyn AsyncWrite + Unpin + Send> {
+        (self.stderr)()
+    }
+
+    fn console(&self) -> Option<Console> {
+        self.use_console.then_some(Console)
+    }
+}
 
 pub struct ProfileConfig {
     pub connection: Option<ConnectionConfig>,
@@ -52,7 +98,7 @@ pub enum TaskSpec {
 }
 
 impl TaskSpec {
-    fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> &'static str {
         match self {
             Self::Exec { .. } => "exec",
             Self::Shell => "shell",
@@ -285,27 +331,40 @@ pub async fn run(
     connection: Connection,
     tasks: Vec<TaskSpec>,
     user: String,
+    io: ProfileIo,
+    reporter: Arc<dyn Reporter>,
     mut parent_shutdown: ShutdownSignal,
 ) -> Result<u8> {
     let shutdown = Shutdown::new();
     let mut join_set = JoinSet::new();
 
     for (index, task) in tasks.into_iter().enumerate() {
-        let label = format!("task {} ({})", index + 1, task.kind());
-        let span = tracing::info_span!("profile_task", task = %label, kind = task.kind());
+        let kind = task.kind();
+        let label = format!("task {} ({kind})", index + 1);
+        let span = tracing::info_span!("profile_task", task = %label, kind);
         let task_connection = connection.clone();
         let signal = shutdown.signal();
         let user = user.clone();
+        let task_io = io.clone();
+        let task_reporter = reporter.clone();
+        let task_label = label.clone();
 
         join_set.spawn(
             async move {
                 tracing::debug!(task = %label, "profile task started");
+                task_reporter.task_started(&task_label, kind);
                 let result = match task {
                     TaskSpec::Exec { command } => {
-                        exec::run(task_connection, command, IoStreams::stdio(), signal).await
+                        exec::run(task_connection, command, task_io.make_stdio(), signal).await
                     }
                     TaskSpec::Shell => {
-                        shell::run(task_connection, IoStreams::stdio(), Some(Console), signal).await
+                        shell::run(
+                            task_connection,
+                            task_io.make_stdio(),
+                            task_io.console(),
+                            signal,
+                        )
+                        .await
                     }
                     TaskSpec::Agent {
                         identity_file,
@@ -316,19 +375,30 @@ pub async fn run(
                             identity_file,
                             use_local_agent,
                             user,
-                            tokio::io::stderr(),
+                            task_io.make_stderr(),
                             signal,
                         )
                         .await
                     }
                     TaskSpec::Forward { local, remote } => {
-                        forward::run(task_connection, local, remote, tokio::io::stderr(), signal)
-                            .await
+                        forward::run(
+                            task_connection,
+                            local,
+                            remote,
+                            task_io.make_stderr(),
+                            signal,
+                        )
+                        .await
                     }
                     TaskSpec::Watchdog { interval, count } => {
                         watchdog::run(task_connection, interval, count, signal).await
                     }
                 };
+                let outcome = match &result {
+                    Ok(code) => Ok(*code),
+                    Err(err) => Err(format!("{err:#}")),
+                };
+                task_reporter.task_finished(&task_label, &outcome);
                 tracing::debug!(
                     task = %label,
                     outcome = ?result.as_ref().map(|code| *code),

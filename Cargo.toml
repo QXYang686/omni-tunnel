@@ -2,6 +2,9 @@
 members = [
     "crates/omni-tunnel-core",
     "crates/omni-tunnel-cli",
+    "crates/omni-tunnel-app",
+    "crates/omni-tunnel-ui-egui",
+    "crates/omni-tunnel-gui",
 ]
 resolver = "2"
 

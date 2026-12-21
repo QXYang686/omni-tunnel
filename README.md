@@ -19,6 +19,39 @@ omni-tunnel -i ~/.ssh/id_ed25519 alice@example.com
 After authentication succeeds the connection is held open until Ctrl-C or the
 server closes it.
 
+Long-lived modes (`forward`, `agent`, `watchdog`, `profile`, and idle
+connections) automatically reconnect after the SSH connection is lost, using
+exponential backoff from 1 second up to 30 seconds. Press Ctrl-C during a retry
+to exit.
+
+## Desktop tray application
+
+The workspace contains a native, WebView-free desktop application built with
+`egui`/`eframe` and the system tray:
+
+```sh
+cargo run -p omni-tunnel-gui
+```
+
+The application uses the profile format described in
+[config.example.toml](config.example.toml). It loads `config.toml` from the
+current working directory by default; set `OMNI_TUNNEL_CONFIG` to use another
+path. The window also contains the profile path field.
+
+The tray menu supports showing the window, starting and stopping the profile,
+toggling start at login, and quitting. Closing the window hides it to the tray.
+On Linux the tray uses the StatusNotifierItem/KSNI backend; GNOME requires an
+AppIndicator/StatusNotifierItem extension.
+
+The desktop application is split into UI-agnostic crates so the view layer can
+be replaced independently:
+
+- `omni-tunnel-core`: SSH, forwarding, profile runtime, reconnect, SFTP
+- `omni-tunnel-app`: headless state/controller and events
+- `omni-tunnel-ui-egui`: the egui/eframe view and tray integration
+- `omni-tunnel-cli`: the `omni-tunnel` command-line binary
+- `omni-tunnel-gui`: the desktop binary entry point
+
 ## Packaging
 
 ```sh
