@@ -3,9 +3,25 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use clap::{Args, Subcommand};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use crate::cli::InternalCommand;
+use super::watchdog::WatchdogArgs;
+
+#[derive(Debug, Args)]
+pub struct InternalArgs {
+    #[command(subcommand)]
+    pub command: InternalCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum InternalCommand {
+    /// Run the remote watchdog helper
+    Watchdog(WatchdogArgs),
+
+    /// Create the remote ~/.ssh/agent.sock symlink
+    AgentSetup,
+}
 
 pub async fn run(command: &InternalCommand) -> Result<u8> {
     match command {
