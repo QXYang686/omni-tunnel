@@ -15,4 +15,3 @@ pub mod spec;
 pub mod ssh;
 pub mod stdio;
 pub mod terminal;
-pub mod web;

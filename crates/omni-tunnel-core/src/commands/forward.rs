@@ -7,11 +7,10 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tracing::Instrument;
 
-use crate::proxy;
+use crate::proxy::{self, web};
 use crate::runtime::ShutdownSignal;
 use crate::spec::{ForwardRule, ForwardSpec, ProxyForwardSpec, WebForwardSpec};
 use crate::ssh::Connection;
-use crate::web;
 
 enum PendingLocal {
     Fixed {
@@ -438,7 +437,7 @@ async fn serve_local_web(
     spec: WebForwardSpec,
 ) -> Result<()> {
     let mut stream = BufStream::new(stream);
-    let sniffed = tokio::time::timeout(web::HANDSHAKE_TIMEOUT, web::read_request(&mut stream))
+    let sniffed = tokio::time::timeout(proxy::HANDSHAKE_TIMEOUT, web::read_request(&mut stream))
         .await
         .context("web request timed out")??;
     tracing::debug!(

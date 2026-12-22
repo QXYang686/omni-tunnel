@@ -7,12 +7,11 @@ use tokio::task::{AbortHandle, JoinSet};
 use tracing::Instrument;
 
 use super::agent::AgentForwarder;
-use crate::proxy;
+use crate::proxy::{self, web};
 use crate::spec::{
     ForwardSpec, ProxyForwardSpec, WebForwardSpec, find_remote_proxy, find_remote_target,
     find_remote_web,
 };
-use crate::web;
 
 pub(crate) enum ConnectionEvent {
     SetAgentForwarder {

@@ -1,12 +1,10 @@
-use std::time::Duration;
-
 use anyhow::{Context, Result, bail};
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufStream,
 };
 use tokio::net::TcpStream;
 
-pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+use super::HANDSHAKE_TIMEOUT;
 const MAX_HTTP_HEADER_SIZE: usize = 32 * 1024;
 const MAX_CLIENT_HELLO_SIZE: usize = 64 * 1024;
 
