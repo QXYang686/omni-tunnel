@@ -74,7 +74,6 @@ pub struct ConnectionConfig {
     pub identity_file: Vec<PathBuf>,
     pub password: Option<String>,
     pub jump: Option<JumpHosts>,
-    pub remote_helper: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -127,7 +126,6 @@ struct RawConnection {
     identity_file: Vec<PathBuf>,
     password: Option<String>,
     jump: Option<String>,
-    remote_helper: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -219,8 +217,6 @@ fn parse_connection(raw: RawConnection, base_dir: &Path) -> Result<ConnectionCon
         .into_iter()
         .map(|path| resolve_path(base_dir, path))
         .collect();
-    let remote_helper = raw.remote_helper.map(|path| resolve_path(base_dir, path));
-
     Ok(ConnectionConfig {
         host: raw.host,
         user: raw.user,
@@ -228,7 +224,6 @@ fn parse_connection(raw: RawConnection, base_dir: &Path) -> Result<ConnectionCon
         identity_file,
         password: raw.password,
         jump,
-        remote_helper,
     })
 }
 

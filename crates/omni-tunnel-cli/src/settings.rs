@@ -74,11 +74,6 @@ pub fn resolve(cli: Cli) -> Result<ResolvedCli> {
         .jump
         .clone()
         .or_else(|| config_connection.and_then(|connection| connection.jump.clone()));
-    let remote_helper = cli
-        .connect
-        .remote_helper
-        .clone()
-        .or_else(|| config_connection.and_then(|connection| connection.remote_helper.clone()));
 
     if identity_file.is_empty() && password.is_none() && !auth::agent_configured() {
         bail!(
@@ -93,7 +88,6 @@ pub fn resolve(cli: Cli) -> Result<ResolvedCli> {
         identity_file,
         password,
         jump,
-        remote_helper,
     };
 
     Ok(ResolvedCli {

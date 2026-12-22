@@ -24,6 +24,13 @@ connections) automatically reconnect after the SSH connection is lost, using
 exponential backoff from 1 second up to 30 seconds. Press Ctrl-C during a retry
 to exit.
 
+### Remote helper
+
+`agent` and `watchdog` use an omni-tunnel helper binary already installed at
+`$HOME/.omni-tunnel-helper` on the remote host. The binary is not uploaded and
+there is no path option. It must be built for the remote platform and provides
+the hidden `internal watchdog` and `internal agent-setup` modes.
+
 ## Desktop tray application
 
 The workspace contains a native, WebView-free desktop application built with

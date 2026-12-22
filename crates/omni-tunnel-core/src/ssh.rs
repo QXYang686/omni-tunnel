@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -7,7 +7,6 @@ use russh::keys::PublicKeyOrCertificate;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 
-use crate::helper::RemoteHelper;
 use crate::spec::{ForwardSpec, ProxyForwardSpec, WebForwardSpec};
 
 pub mod agent;
@@ -88,7 +87,6 @@ pub struct Connection {
     host: String,
     port: u16,
     jumps: Vec<Connection>,
-    remote_helper: Arc<StdMutex<Option<RemoteHelper>>>,
 }
 
 impl Connection {
@@ -112,7 +110,6 @@ impl Connection {
             host: host.to_owned(),
             port,
             jumps: Vec::new(),
-            remote_helper: Arc::new(StdMutex::new(None)),
         })
     }
 
@@ -138,7 +135,6 @@ impl Connection {
             host: host.to_owned(),
             port,
             jumps: Vec::new(),
-            remote_helper: Arc::new(StdMutex::new(None)),
         })
     }
 
@@ -208,16 +204,6 @@ impl Connection {
     pub(crate) async fn add_remote_web(&self, spec: WebForwardSpec) -> Result<()> {
         self.request(|done| ConnectionEvent::AddRemoteWeb { spec, done })
             .await
-    }
-
-    pub fn set_remote_helper(&self, helper: RemoteHelper) {
-        if let Ok(mut slot) = self.remote_helper.lock() {
-            *slot = Some(helper);
-        }
-    }
-
-    pub fn remote_helper(&self) -> Option<RemoteHelper> {
-        self.remote_helper.lock().ok().and_then(|slot| slot.clone())
     }
 
     #[tracing::instrument(skip(self), level = "debug")]

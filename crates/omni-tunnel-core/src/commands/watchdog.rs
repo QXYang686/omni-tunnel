@@ -3,6 +3,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use russh::ChannelMsg;
 
+use crate::helper;
 use crate::runtime::ShutdownSignal;
 use crate::ssh::Connection;
 
@@ -18,12 +19,7 @@ pub async fn run(
     count: u32,
     mut shutdown: ShutdownSignal,
 ) -> Result<u8> {
-    let helper = connection.remote_helper();
-    tracing::debug!(using_helper = helper.is_some(), "using watchdog backend");
-    let command = match helper {
-        Some(helper) => helper.watchdog_command(interval, count),
-        None => watchdog_command(interval, count),
-    };
+    let command = helper::watchdog_command(interval, count);
     let channel = connection
         .open_session_channel()
         .await
@@ -122,31 +118,4 @@ pub async fn run(
 
     result?;
     Ok(0)
-}
-
-fn watchdog_command(interval: u64, count: u32) -> String {
-    format!(
-        r#"exec bash -c '
-interval=$1
-count=$2
-timeout=$((interval * (count + 1)))
-while true; do
-  line=
-  if IFS= read -r -t "$timeout" line; then
-    case "$line" in
-      PING\ *) printf "PONG %s\n" "${{line#PING }}" ;;
-    esac
-  else
-    rc=$?
-    if [ "${{BASH_VERSINFO[0]:-0}}" -ge 4 ] && [ "$rc" -le 128 ]; then
-      exit 0
-    fi
-    break
-  fi
-done
-printf "remote watchdog missed pings for %ss; disconnecting\n" "$timeout" >&2
-kill -TERM "$PPID" 2>/dev/null
-exit 0
-' _ {interval} {count}"#
-    )
 }

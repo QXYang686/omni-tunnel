@@ -16,7 +16,6 @@ pub struct ConnectionTarget {
     pub identity_file: Vec<PathBuf>,
     pub password: Option<String>,
     pub jump: Option<JumpHosts>,
-    pub remote_helper: Option<PathBuf>,
 }
 
 pub async fn establish_connection(target: &ConnectionTarget) -> Result<Connection> {
@@ -32,7 +31,6 @@ pub async fn establish_connection(target: &ConnectionTarget) -> Result<Connectio
         jump_hops,
         identity_files = target.identity_file.len(),
         password_auth = target.password.is_some(),
-        remote_helper = target.remote_helper.is_some(),
         "establishing SSH connection"
     );
     let connection = jump::connect_target(
@@ -58,13 +56,8 @@ pub async fn establish_connection(target: &ConnectionTarget) -> Result<Connectio
         jump_hops,
         identity_files = target.identity_file.len(),
         password_auth = target.password.is_some(),
-        remote_helper = target.remote_helper.is_some(),
         "SSH connection ready"
     );
-    if let Some(path) = &target.remote_helper {
-        let helper = crate::helper::upload(&connection, path).await?;
-        connection.set_remote_helper(helper);
-    }
     Ok(connection)
 }
 

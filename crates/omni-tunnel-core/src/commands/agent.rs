@@ -4,11 +4,10 @@ use anyhow::{Context, Result, bail};
 use russh::ChannelMsg;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
+use crate::helper;
 use crate::runtime::ShutdownSignal;
 use crate::ssh::Connection;
 use crate::ssh::agent::AgentForwarder;
-
-const AGENT_SETUP_COMMAND: &str = r#"ln -sfn "$SSH_AUTH_SOCK" "$HOME/.ssh/agent.sock""#;
 
 /// Forward ssh-agent requests and link the remote agent socket to
 /// `~/.ssh/agent.sock`, then keep the connection alive.
@@ -30,15 +29,7 @@ pub async fn run(
 ) -> Result<u8> {
     let forwarder = AgentForwarder::load(&identity_files, use_local_agent)?;
     connection.set_agent_forwarder(forwarder).await?;
-    let helper = connection.remote_helper();
-    tracing::debug!(
-        using_helper = helper.is_some(),
-        "selecting agent setup command"
-    );
-    let setup_command = match helper {
-        Some(helper) => helper.agent_setup_command(),
-        None => AGENT_SETUP_COMMAND.to_owned(),
-    };
+    let setup_command = helper::agent_setup_command();
 
     let mut channel = connection
         .open_session_channel()
