@@ -23,10 +23,14 @@ pub async fn authenticate(
     password: Option<&str>,
 ) -> Result<()> {
     let mut authenticated = false;
+    let mut method = None;
+    let mut attempts = 0u32;
 
     for identity_file in identity_files {
+        attempts = attempts.saturating_add(1);
         tracing::debug!(
             identity_file = %identity_file.display(),
+            attempt = attempts,
             "trying private key identity"
         );
         let key = load_private_key(identity_file)?;
@@ -42,7 +46,12 @@ pub async fn authenticate(
             .await
             .with_context(|| format!("public key authentication failed for user {user}"))?;
         if auth.success() {
-            tracing::debug!(user, "public key authentication succeeded");
+            method = Some("publickey");
+            tracing::debug!(
+                user,
+                method = "publickey",
+                "public key authentication succeeded"
+            );
             authenticated = true;
             break;
         }
@@ -50,7 +59,8 @@ pub async fn authenticate(
 
     if !authenticated {
         if let Some(password) = password {
-            tracing::debug!(user, "trying password authentication");
+            attempts = attempts.saturating_add(1);
+            tracing::debug!(user, attempt = attempts, "trying password authentication");
             let mut handle = connection.handle.lock().await;
             let auth = handle
                 .authenticate_password(user.to_owned(), password.to_owned())
@@ -59,17 +69,25 @@ pub async fn authenticate(
             if !auth.success() {
                 bail!("password authentication rejected for user {user}");
             }
+            method = Some("password");
         } else if !identity_files.is_empty() {
             bail!("public key authentication rejected for user {user}");
         } else if agent_configured() {
-            tracing::debug!(user, "trying ssh-agent authentication");
+            attempts = attempts.saturating_add(1);
+            tracing::debug!(user, attempt = attempts, "trying ssh-agent authentication");
             authenticate_with_agent(connection, user).await?;
+            method = Some("ssh-agent");
         } else {
             bail!("no authentication method available");
         }
     }
 
-    tracing::info!(user, "SSH authentication succeeded");
+    tracing::info!(
+        user,
+        method = method.unwrap_or("unknown"),
+        attempts,
+        "SSH authentication succeeded"
+    );
     Ok(())
 }
 

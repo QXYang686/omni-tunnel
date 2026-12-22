@@ -100,7 +100,21 @@ where
     match TcpStream::connect((target.host.as_str(), target.port)).await {
         Ok(mut target_stream) => {
             send_success(&mut stream, protocol).await?;
-            let _ = tokio::io::copy_bidirectional(&mut stream, &mut target_stream).await;
+            match tokio::io::copy_bidirectional(&mut stream, &mut target_stream).await {
+                Ok((sent, received)) => tracing::debug!(
+                    host = %target.host,
+                    port = target.port,
+                    sent_bytes = sent,
+                    received_bytes = received,
+                    "remote proxy connection finished"
+                ),
+                Err(err) => tracing::debug!(
+                    host = %target.host,
+                    port = target.port,
+                    error = %err,
+                    "remote proxy connection failed during relay"
+                ),
+            }
             Ok(())
         }
         Err(err) => {

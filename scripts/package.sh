@@ -237,6 +237,16 @@ cleanup_stages() {
 }
 trap cleanup_stages EXIT
 
+if [ "$HOST_OS" != "Darwin" ] && printf '%s\n' "${TARGETS[@]}" | grep -q 'apple-darwin'; then
+    if [ -z "${SDKROOT:-}" ]; then
+        sdk="$(find "$HOME/.cache/omni-tunnel/macos-sdk" -maxdepth 1 -type d -name 'MacOSX*.sdk' 2>/dev/null | sort -V | tail -1 || true)"
+        if [ -n "$sdk" ]; then
+            export SDKROOT="$sdk"
+            echo "using macOS SDK: $SDKROOT"
+        fi
+    fi
+fi
+
 for TARGET in "${TARGETS[@]}"; do
     if command -v rustup >/dev/null 2>&1; then
         if ! rustup target list --installed | grep -qx "$TARGET"; then

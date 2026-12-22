@@ -83,6 +83,7 @@ pub async fn run(
                 listener_tasks.spawn(
                     async move {
                         while let Ok((stream, peer)) = listener.accept().await {
+                            tracing::debug!(peer = %peer, "accepted local forward connection");
                             if tx
                                 .send(PendingLocal::Fixed {
                                     stream,
@@ -119,6 +120,7 @@ pub async fn run(
                 listener_tasks.spawn(
                     async move {
                         while let Ok((stream, peer)) = listener.accept().await {
+                            tracing::debug!(peer = %peer, "accepted local proxy connection");
                             if tx
                                 .send(PendingLocal::Proxy {
                                     stream,
@@ -152,6 +154,7 @@ pub async fn run(
                 listener_tasks.spawn(
                     async move {
                         while let Ok((stream, peer)) = listener.accept().await {
+                            tracing::debug!(peer = %peer, "accepted local web connection");
                             if tx
                                 .send(PendingLocal::Web {
                                     stream,
@@ -297,11 +300,22 @@ pub async fn run(
                                     async move {
                                         let mut stream = stream;
                                         let mut channel_stream = channel.into_stream();
-                                        let _ = tokio::io::copy_bidirectional(
+                                        match tokio::io::copy_bidirectional(
                                             &mut stream,
                                             &mut channel_stream,
                                         )
-                                        .await;
+                                        .await
+                                        {
+                                            Ok((sent, received)) => tracing::debug!(
+                                                sent_bytes = sent,
+                                                received_bytes = received,
+                                                "local forward connection finished"
+                                            ),
+                                            Err(err) => tracing::debug!(
+                                                error = %err,
+                                                "local forward connection failed"
+                                            ),
+                                        }
                                     }
                                     .instrument(span),
                                 );
@@ -393,7 +407,16 @@ async fn serve_local_proxy(
         Ok(channel) => {
             proxy::send_success(&mut stream, spec.protocol).await?;
             let mut channel_stream = channel.into_stream();
-            let _ = tokio::io::copy_bidirectional(&mut stream, &mut channel_stream).await;
+            match tokio::io::copy_bidirectional(&mut stream, &mut channel_stream).await {
+                Ok((sent, received)) => tracing::debug!(
+                    sent_bytes = sent,
+                    received_bytes = received,
+                    "local proxy connection finished"
+                ),
+                Err(err) => {
+                    tracing::debug!(error = %err, "local proxy connection failed during relay")
+                }
+            }
             Ok(())
         }
         Err(err) => {
@@ -438,6 +461,13 @@ async fn serve_local_web(
         .await
         .context("failed to forward initial web bytes")?;
     channel_stream.flush().await?;
-    let _ = tokio::io::copy_bidirectional(&mut stream, &mut channel_stream).await;
+    match tokio::io::copy_bidirectional(&mut stream, &mut channel_stream).await {
+        Ok((sent, received)) => tracing::debug!(
+            sent_bytes = sent,
+            received_bytes = received,
+            "local web connection finished"
+        ),
+        Err(err) => tracing::debug!(error = %err, "local web connection failed during relay"),
+    }
     Ok(())
 }

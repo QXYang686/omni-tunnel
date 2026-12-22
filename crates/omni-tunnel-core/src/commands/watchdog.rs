@@ -36,6 +36,11 @@ pub async fn run(
     let (mut reader, writer) = channel.split();
     let heartbeat_interval = Duration::from_secs(interval);
     let ack_timeout = heartbeat_interval.saturating_mul(count.saturating_add(1));
+    tracing::debug!(
+        ping_interval = ?heartbeat_interval,
+        pong_timeout = ?ack_timeout,
+        "watchdog ping-pong configured"
+    );
     let mut heartbeat = tokio::time::interval(heartbeat_interval);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -52,7 +57,12 @@ pub async fn run(
                 break Ok(());
             }
             _ = tokio::time::sleep_until(ack_deadline) => {
-                tracing::debug!(?ack_timeout, "remote watchdog acknowledgement timed out");
+                tracing::debug!(
+                    ?ack_timeout,
+                    next_ping_id,
+                    last_pong_id,
+                    "remote watchdog pong timed out"
+                );
                 let _ = connection.disconnect().await;
                 break Err(anyhow::anyhow!(
                     "remote watchdog stopped responding for {:?}",
@@ -92,7 +102,11 @@ pub async fn run(
                     errors.extend_from_slice(&data);
                 }
                 Some(ChannelMsg::Close) | None => {
-                    tracing::debug!("remote watchdog channel closed");
+                    tracing::debug!(
+                        last_pong_id,
+                        next_ping_id,
+                        "remote watchdog channel closed"
+                    );
                     let _ = connection.disconnect().await;
                     let detail = String::from_utf8_lossy(&errors);
                     let detail = detail.trim();

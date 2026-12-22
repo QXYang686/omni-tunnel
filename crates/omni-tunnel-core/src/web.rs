@@ -65,7 +65,21 @@ where
         .await
         .context("failed to forward initial web bytes")?;
     target.flush().await?;
-    let _ = tokio::io::copy_bidirectional(&mut stream, &mut target).await;
+    match tokio::io::copy_bidirectional(&mut stream, &mut target).await {
+        Ok((sent, received)) => tracing::debug!(
+            host = %sniffed.host,
+            port = target_port,
+            sent_bytes = sent,
+            received_bytes = received,
+            "remote web connection finished"
+        ),
+        Err(err) => tracing::debug!(
+            host = %sniffed.host,
+            port = target_port,
+            error = %err,
+            "remote web connection failed during relay"
+        ),
+    }
     Ok(())
 }
 

@@ -150,6 +150,7 @@ where
     };
     reporter.connected();
     let mut retry_delay = INITIAL_RETRY_DELAY;
+    let mut reconnect_attempts = 0u32;
 
     loop {
         let attempt = {
@@ -236,7 +237,12 @@ where
         }
 
         loop {
-            tracing::debug!(delay = ?retry_delay, "waiting before reconnecting");
+            reconnect_attempts = reconnect_attempts.saturating_add(1);
+            tracing::debug!(
+                attempt = reconnect_attempts,
+                delay = ?retry_delay,
+                "waiting before reconnecting"
+            );
             reporter.reconnecting(retry_delay);
             tokio::select! {
                 _ = &mut ctrl_c => {
@@ -256,14 +262,19 @@ where
             };
             match result {
                 Ok(new_connection) => {
-                    tracing::info!("reconnected");
+                    tracing::info!(attempt = reconnect_attempts, "reconnected");
                     reporter.reconnected();
                     retry_delay = INITIAL_RETRY_DELAY;
+                    reconnect_attempts = 0;
                     connection = new_connection;
                     break;
                 }
                 Err(err) => {
-                    tracing::debug!(error = %err, "reconnect attempt failed");
+                    tracing::debug!(
+                        attempt = reconnect_attempts,
+                        error = %err,
+                        "reconnect attempt failed"
+                    );
                     reporter.reconnect_failed(&err);
                 }
             }

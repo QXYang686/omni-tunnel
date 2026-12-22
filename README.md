@@ -85,8 +85,9 @@ not code-signed or notarized by this script.
 
 On macOS it uses the native SDK. On other hosts it requires
 `cargo-zigbuild`, `zig`, and the `aarch64-apple-darwin` Rust target. Packaging
-the macOS GUI on a non-macOS host additionally requires a macOS SDK via
-`SDKROOT` (or `DEVELOPER_DIR`).
+the macOS GUI on a non-macOS host additionally requires a macOS SDK. Extract
+it to `~/.cache/omni-tunnel/macos-sdk/MacOSX*.sdk` to be auto-detected, or set
+`SDKROOT` (or `DEVELOPER_DIR`) explicitly.
 
 The supported Windows targets are:
 

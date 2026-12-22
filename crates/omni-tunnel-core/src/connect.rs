@@ -20,6 +20,21 @@ pub struct ConnectionTarget {
 }
 
 pub async fn establish_connection(target: &ConnectionTarget) -> Result<Connection> {
+    let jump_hops = target
+        .jump
+        .as_ref()
+        .map(|jump| jump.hops.len())
+        .unwrap_or(0);
+    tracing::debug!(
+        host = %target.host,
+        port = target.port,
+        user = %target.user,
+        jump_hops,
+        identity_files = target.identity_file.len(),
+        password_auth = target.password.is_some(),
+        remote_helper = target.remote_helper.is_some(),
+        "establishing SSH connection"
+    );
     let connection = jump::connect_target(
         &target.host,
         target.port,
@@ -40,6 +55,10 @@ pub async fn establish_connection(target: &ConnectionTarget) -> Result<Connectio
         host = %target.host,
         port = target.port,
         user = %target.user,
+        jump_hops,
+        identity_files = target.identity_file.len(),
+        password_auth = target.password.is_some(),
+        remote_helper = target.remote_helper.is_some(),
         "SSH connection ready"
     );
     if let Some(path) = &target.remote_helper {

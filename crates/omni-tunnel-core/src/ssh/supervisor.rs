@@ -91,6 +91,7 @@ impl ConnectionSupervisor {
             tokio::select! {
                 event = self.events.recv() => match event {
                     Some(ConnectionEvent::Shutdown { done }) => {
+                        tracing::debug!("connection supervisor shutting down");
                         shutdown_done = Some(done);
                         break;
                     }
@@ -146,6 +147,10 @@ impl ConnectionSupervisor {
                 self.tasks.spawn(
                     async move {
                         reply.accept().await;
+                        tracing::debug!(
+                            has_forwarder = agent.is_some(),
+                            "accepted agent forwarding channel"
+                        );
                         match agent {
                             Some(agent) => {
                                 if let Err(err) = agent.serve_channel(channel).await {
@@ -194,8 +199,19 @@ impl ConnectionSupervisor {
                         Ok(mut stream) => {
                             reply.accept().await;
                             let mut channel_stream = channel.into_stream();
-                            let _ = tokio::io::copy_bidirectional(&mut stream, &mut channel_stream)
-                                .await;
+                            match tokio::io::copy_bidirectional(&mut stream, &mut channel_stream)
+                                .await
+                            {
+                                Ok((sent, received)) => tracing::debug!(
+                                    sent_bytes = sent,
+                                    received_bytes = received,
+                                    "forwarded tcpip connection finished"
+                                ),
+                                Err(err) => tracing::debug!(
+                                    error = %err,
+                                    "forwarded tcpip connection failed during relay"
+                                ),
+                            }
                         }
                         Err(err) => {
                             tracing::warn!(
@@ -258,6 +274,7 @@ impl ConnectionSupervisor {
         );
         self.tasks.spawn(
             async move {
+                tracing::debug!("rejecting forwarded channel without a matching rule");
                 reply.reject(ChannelOpenFailure::ConnectFailed).await;
             }
             .instrument(span),

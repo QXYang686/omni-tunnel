@@ -42,6 +42,7 @@ pub async fn upload(connection: &Connection, local_path: &Path) -> Result<Remote
         remote = REMOTE_HELPER_PATH,
         "uploading remote helper"
     );
+    let started = std::time::Instant::now();
 
     let channel = connection
         .open_session_channel()
@@ -78,7 +79,12 @@ pub async fn upload(connection: &Connection, local_path: &Path) -> Result<Remote
     }
 
     if exit_status == Some(0) {
-        tracing::debug!(remote = REMOTE_HELPER_PATH, "remote helper uploaded");
+        tracing::info!(
+            remote = REMOTE_HELPER_PATH,
+            bytes = bytes.len(),
+            elapsed_ms = started.elapsed().as_millis(),
+            "remote helper uploaded"
+        );
         return Ok(RemoteHelper {
             remote_path: REMOTE_HELPER_PATH.to_owned(),
         });

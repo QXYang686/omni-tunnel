@@ -97,6 +97,8 @@ where
     let mut exit_status = None;
     let mut exit_signal = false;
     let mut cancelled = false;
+    let mut stdout_bytes = 0u64;
+    let mut stderr_bytes = 0u64;
 
     let pump_result: Result<()> = async {
         loop {
@@ -111,6 +113,7 @@ where
                     };
                     match msg {
                         ChannelMsg::Data { data } => {
+                            stdout_bytes = stdout_bytes.saturating_add(data.len() as u64);
                             stdout
                                 .write_all(&data)
                                 .await
@@ -118,6 +121,7 @@ where
                             stdout.flush().await.context("failed to flush stdout")?;
                         }
                         ChannelMsg::ExtendedData { data, ext: 1 } => {
+                            stderr_bytes = stderr_bytes.saturating_add(data.len() as u64);
                             stderr
                                 .write_all(&data)
                                 .await
@@ -153,16 +157,31 @@ where
     pump_result?;
 
     if cancelled {
-        tracing::debug!("session channel cancelled");
+        tracing::debug!(stdout_bytes, stderr_bytes, "session channel cancelled");
         return Ok(0);
     }
 
     if let Some(status) = exit_status {
-        tracing::debug!(exit_status = status, "session channel finished");
+        tracing::debug!(
+            exit_status = status,
+            stdout_bytes,
+            stderr_bytes,
+            "session channel finished"
+        );
         return Ok((status & 0xff) as u8);
     }
     if exit_signal {
+        tracing::debug!(
+            stdout_bytes,
+            stderr_bytes,
+            "remote session terminated by a signal"
+        );
         bail!("remote session terminated by a signal");
     }
+    tracing::debug!(
+        stdout_bytes,
+        stderr_bytes,
+        "remote session returned no exit status"
+    );
     bail!("remote session did not return an exit status");
 }

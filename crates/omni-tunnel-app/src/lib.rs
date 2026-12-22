@@ -19,7 +19,10 @@ use omni_tunnel_core::stdio::IoStreams;
 use tokio::io::AsyncWrite;
 use tokio::sync::mpsc;
 use tracing::level_filters::LevelFilter;
+use tracing_subscriber::filter::Targets;
 use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::fmt::format::FmtSpan;
+use tracing_subscriber::prelude::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RunState {
@@ -253,13 +256,23 @@ impl AppController {
         let state = Arc::new(Mutex::new(AppState::default()));
         let generation = Arc::new(AtomicU64::new(0));
 
-        let _ = tracing_subscriber::fmt()
-            .with_max_level(LevelFilter::INFO)
-            .with_ansi(false)
-            .with_target(false)
-            .with_writer(EventWriter {
-                events: events.clone(),
-            })
+        let filter = Targets::new()
+            .with_default(LevelFilter::WARN)
+            .with_target("omni_tunnel_core", LevelFilter::DEBUG)
+            .with_target("omni_tunnel_app", LevelFilter::DEBUG)
+            .with_target("omni_tunnel_ui_egui", LevelFilter::DEBUG);
+        let _ = tracing_subscriber::registry()
+            .with(filter)
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_target(true)
+                    .with_thread_ids(true)
+                    .with_span_events(FmtSpan::NEW | FmtSpan::CLOSE)
+                    .with_writer(EventWriter {
+                        events: events.clone(),
+                    }),
+            )
             .try_init();
 
         Ok(Self {

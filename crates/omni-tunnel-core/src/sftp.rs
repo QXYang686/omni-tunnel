@@ -98,7 +98,7 @@ impl SftpClient {
         if version != 3 {
             bail!("unsupported SFTP protocol version {version}; expected 3");
         }
-        tracing::debug!("SFTP subsystem ready");
+        tracing::debug!(version, "SFTP subsystem ready");
         Ok(client)
     }
 
@@ -197,6 +197,7 @@ impl SftpClient {
     }
 
     async fn open(&mut self, path: &str, pflags: u32, attrs: Option<&Attrs>) -> Result<Vec<u8>> {
+        tracing::debug!(path, pflags, "opening remote SFTP file");
         let mut body = Vec::new();
         put_string(&mut body, path.as_bytes());
         body.extend_from_slice(&pflags.to_be_bytes());
@@ -300,6 +301,7 @@ pub async fn put_file(
     if !metadata.is_file() {
         bail!("{} is not a regular file", local_path.display());
     }
+    let started = std::time::Instant::now();
     tracing::info!(
         local = %local_path.display(),
         remote = remote_path,
@@ -346,6 +348,7 @@ pub async fn put_file(
             break;
         }
         client.write(&handle, offset, &buffer[..count]).await?;
+        tracing::trace!(offset, bytes = count, "SFTP write chunk");
         offset = offset
             .checked_add(count as u64)
             .context("local file is too large")?;
@@ -359,6 +362,7 @@ pub async fn put_file(
         local = %local_path.display(),
         remote = remote_path,
         bytes = offset,
+        elapsed_ms = started.elapsed().as_millis(),
         "file uploaded over SFTP"
     );
     Ok(())
@@ -378,6 +382,7 @@ pub async fn get_file(
     if options.preserve && options.mode.is_some() {
         bail!("--preserve and --mode cannot be used together");
     }
+    let started = std::time::Instant::now();
     tracing::info!(
         remote = remote_path,
         local = %local_path.display(),
@@ -419,6 +424,7 @@ pub async fn get_file(
                 file.write_all(&data)
                     .await
                     .with_context(|| format!("failed to write {}", local_path.display()))?;
+                tracing::trace!(offset, bytes = data.len(), "SFTP read chunk");
                 offset = offset
                     .checked_add(data.len() as u64)
                     .context("remote file is too large")?;
@@ -448,6 +454,7 @@ pub async fn get_file(
         remote = remote_path,
         local = %local_path.display(),
         bytes = offset,
+        elapsed_ms = started.elapsed().as_millis(),
         "file downloaded over SFTP"
     );
     Ok(())

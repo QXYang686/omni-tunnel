@@ -40,12 +40,17 @@ fn init_tracing(verbosity: u8) {
         2 => LevelFilter::DEBUG,
         _ => LevelFilter::TRACE,
     };
-    tracing_subscriber::fmt()
+    let builder = tracing_subscriber::fmt()
         .with_max_level(level)
         .with_writer(std::io::stderr)
         .with_ansi(std::io::stderr().is_terminal())
         .with_span_events(FmtSpan::NEW | FmtSpan::CLOSE)
-        .init();
+        .with_thread_ids(true);
+    if verbosity >= 2 {
+        builder.with_file(true).with_line_number(true).init();
+    } else {
+        builder.init();
+    }
 }
 
 struct StderrReporter;
