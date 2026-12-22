@@ -12,6 +12,7 @@ use super::{agent, exec, forward, shell, watchdog};
 use crate::runtime::{Reporter, Shutdown, ShutdownSignal};
 use crate::spec::{ForwardRule, JumpHosts};
 use crate::ssh::Connection;
+use crate::ssh::agent::LocalAgentConfig;
 use crate::stdio::IoStreams;
 use crate::terminal::Console;
 
@@ -84,7 +85,7 @@ pub enum TaskSpec {
     Shell,
     Agent {
         identity_file: Vec<PathBuf>,
-        use_local_agent: bool,
+        local_agent: LocalAgentConfig,
     },
     Forward {
         local: Vec<ForwardRule>,
@@ -139,7 +140,7 @@ enum RawTask {
         #[serde(default)]
         identity_file: Vec<PathBuf>,
         #[serde(default)]
-        agent: bool,
+        agent: Option<RawAgentSetting>,
     },
     Forward {
         #[serde(default)]
@@ -153,6 +154,13 @@ enum RawTask {
         #[serde(default = "default_watchdog_count")]
         count: u32,
     },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawAgentSetting {
+    Enabled(bool),
+    Path(String),
 }
 
 fn default_watchdog_interval() -> u64 {
@@ -240,8 +248,16 @@ fn parse_task(raw: RawTask, base_dir: &Path) -> Result<TaskSpec> {
             identity_file,
             agent,
         } => {
-            if identity_file.is_empty() && !agent {
-                bail!("agent task requires identity_file or agent = true");
+            let local_agent = match agent {
+                None | Some(RawAgentSetting::Enabled(false)) => LocalAgentConfig::Disabled,
+                Some(RawAgentSetting::Enabled(true)) => LocalAgentConfig::Default,
+                Some(RawAgentSetting::Path(path)) if path.is_empty() => {
+                    bail!("agent task socket/pipe path must not be empty");
+                }
+                Some(RawAgentSetting::Path(path)) => LocalAgentConfig::Path(path),
+            };
+            if identity_file.is_empty() && local_agent == LocalAgentConfig::Disabled {
+                bail!("agent task requires identity_file or agent = true/path");
             }
             let identity_file = identity_file
                 .into_iter()
@@ -249,7 +265,7 @@ fn parse_task(raw: RawTask, base_dir: &Path) -> Result<TaskSpec> {
                 .collect();
             Ok(TaskSpec::Agent {
                 identity_file,
-                use_local_agent: agent,
+                local_agent,
             })
         }
         RawTask::Forward { local, remote } => {
@@ -363,12 +379,12 @@ pub async fn run(
                     }
                     TaskSpec::Agent {
                         identity_file,
-                        use_local_agent,
+                        local_agent,
                     } => {
                         agent::run(
                             task_connection,
                             identity_file,
-                            use_local_agent,
+                            local_agent,
                             user,
                             task_io.make_stderr(),
                             signal,

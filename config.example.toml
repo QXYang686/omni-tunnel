@@ -23,6 +23,8 @@ identity_file = ["~/.ssh/id_ed25519"]
 [[tasks]]
 type = "agent"
 identity_file = ["~/.ssh/id_ed25519"]
+# true uses the platform ssh-agent default; a string selects a Unix socket or
+# Windows named pipe.
 agent = true
 
 # Mix fixed forwarding, SOCKS5/HTTP proxies, and web Host/SNI forwarding.

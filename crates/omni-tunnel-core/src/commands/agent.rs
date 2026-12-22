@@ -7,7 +7,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 use crate::helper;
 use crate::runtime::ShutdownSignal;
 use crate::ssh::Connection;
-use crate::ssh::agent::AgentForwarder;
+use crate::ssh::agent::{AgentForwarder, LocalAgentConfig};
 
 /// Forward ssh-agent requests and link the remote agent socket to
 /// `~/.ssh/agent.sock`, then keep the connection alive.
@@ -15,19 +15,19 @@ use crate::ssh::agent::AgentForwarder;
     skip_all,
     fields(
         identity_files = identity_files.len(),
-        use_local_agent = use_local_agent
+        local_agent = ?local_agent
     ),
     level = "debug"
 )]
 pub async fn run(
     connection: Connection,
     identity_files: Vec<PathBuf>,
-    use_local_agent: bool,
+    local_agent: LocalAgentConfig,
     user: String,
     mut stderr: impl AsyncWrite + Unpin + Send + 'static,
     mut shutdown: ShutdownSignal,
 ) -> Result<u8> {
-    let forwarder = AgentForwarder::load(&identity_files, use_local_agent)?;
+    let forwarder = AgentForwarder::load(&identity_files, local_agent)?;
     connection.set_agent_forwarder(forwarder).await?;
     let setup_command = helper::agent_setup_command();
 

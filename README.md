@@ -24,6 +24,22 @@ connections) automatically reconnect after the SSH connection is lost, using
 exponential backoff from 1 second up to 30 seconds. Press Ctrl-C during a retry
 to exit.
 
+### Local ssh-agent
+
+`agent -A` exposes identities from the local ssh-agent. Without a value it
+uses the platform default: `SSH_AUTH_SOCK` on Unix, and the OpenSSH agent named
+pipe (or `SSH_AUTH_SOCK` when set) on Windows. Pass a socket file or named pipe
+to use a specific endpoint:
+
+```sh
+omni-tunnel -i key user@host agent -A /path/to/ssh-agent.sock
+omni-tunnel -i key user@host agent -A '\\.\pipe\openssh-ssh-agent'
+```
+
+In profiles, `agent = true` uses the platform default and
+`agent = "/path/to/agent.sock"` uses a specific Unix socket or Windows named
+pipe.
+
 ### Remote helper
 
 `agent` and `watchdog` use an omni-tunnel helper binary already installed at

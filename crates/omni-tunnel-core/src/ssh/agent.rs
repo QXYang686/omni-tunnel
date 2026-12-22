@@ -19,11 +19,21 @@ const SSH_AGENT_RSA_SHA2_512: u32 = 4;
 
 pub struct AgentForwarder {
     private_keys: Vec<Arc<PrivateKey>>,
-    use_local_agent: bool,
+    local_agent: LocalAgentConfig,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum LocalAgentConfig {
+    #[default]
+    Disabled,
+    /// Use the platform default agent endpoint.
+    Default,
+    /// Use a specific Unix socket or Windows named pipe.
+    Path(String),
 }
 
 impl AgentForwarder {
-    pub fn load(identity_files: &[PathBuf], use_local_agent: bool) -> Result<Self> {
+    pub fn load(identity_files: &[PathBuf], local_agent: LocalAgentConfig) -> Result<Self> {
         let mut private_keys = Vec::with_capacity(identity_files.len());
         for identity_file in identity_files {
             let key = load_forwarded_key(identity_file)?;
@@ -31,16 +41,16 @@ impl AgentForwarder {
         }
         Ok(Self {
             private_keys,
-            use_local_agent,
+            local_agent,
         })
     }
 
     pub async fn serve_channel(&self, channel: russh::Channel<russh::client::Msg>) -> Result<()> {
         let mut stream = channel.into_stream();
-        let mut local_agent = if self.use_local_agent {
-            LocalAgent::connect().await
-        } else {
+        let mut local_agent = if self.local_agent == LocalAgentConfig::Disabled {
             None
+        } else {
+            LocalAgent::connect(&self.local_agent).await
         };
 
         let mut identities = Vec::new();
@@ -265,34 +275,59 @@ async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, payload: &[u8]) -> s
 #[cfg(unix)]
 struct LocalAgent(russh::keys::agent::client::AgentClient<tokio::net::UnixStream>);
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+struct LocalAgent(
+    russh::keys::agent::client::AgentClient<tokio::net::windows::named_pipe::NamedPipeClient>,
+);
+
+#[cfg(not(any(unix, windows)))]
 struct LocalAgent;
 
 impl LocalAgent {
     #[cfg(unix)]
-    async fn connect() -> Option<Self> {
-        russh::keys::agent::client::AgentClient::connect_env()
+    async fn connect(config: &LocalAgentConfig) -> Option<Self> {
+        let result = match config {
+            LocalAgentConfig::Default => {
+                russh::keys::agent::client::AgentClient::connect_env().await
+            }
+            LocalAgentConfig::Path(path) => {
+                russh::keys::agent::client::AgentClient::connect_uds(path).await
+            }
+            LocalAgentConfig::Disabled => return None,
+        };
+        result.ok().map(Self)
+    }
+
+    #[cfg(windows)]
+    async fn connect(config: &LocalAgentConfig) -> Option<Self> {
+        let path = match config {
+            LocalAgentConfig::Default => std::env::var_os("SSH_AUTH_SOCK")
+                .unwrap_or_else(|| std::ffi::OsString::from(r"\\.\pipe\openssh-ssh-agent")),
+            LocalAgentConfig::Path(path) => std::ffi::OsString::from(path),
+            LocalAgentConfig::Disabled => return None,
+        };
+        russh::keys::agent::client::AgentClient::connect_named_pipe(path)
             .await
             .ok()
             .map(Self)
     }
 
-    #[cfg(not(unix))]
-    async fn connect() -> Option<Self> {
+    #[cfg(not(any(unix, windows)))]
+    async fn connect(_config: &LocalAgentConfig) -> Option<Self> {
         None
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     async fn identities(&mut self) -> Option<Vec<AgentIdentity>> {
         self.0.request_identities().await.ok()
     }
 
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     async fn identities(&mut self) -> Option<Vec<AgentIdentity>> {
         None
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     async fn sign(
         &mut self,
         identity: &AgentIdentity,
@@ -302,7 +337,7 @@ impl LocalAgent {
         self.0.sign_request(identity, hash_alg, data).await.ok()
     }
 
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     async fn sign(
         &mut self,
         _identity: &AgentIdentity,
