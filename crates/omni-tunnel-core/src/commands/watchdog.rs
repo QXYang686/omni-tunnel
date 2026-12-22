@@ -36,7 +36,15 @@ pub async fn run(
     let (mut reader, writer) = channel.split();
     let heartbeat_interval = Duration::from_secs(interval);
     let ack_timeout = heartbeat_interval.saturating_mul(count.saturating_add(1));
-    let mut heartbeat = tokio::time::interval(heartbeat_interval);
+    // Both remote watchdogs treat `interval` as the read timeout for one
+    // heartbeat line. Sending heartbeats exactly every `interval` leaves no
+    // headroom: a single scheduling or network delay makes the read time out,
+    // which shifts the read phase so every following heartbeat also arrives
+    // too late, falsely declaring a healthy connection dead. Send two
+    // heartbeats per interval so a late one is still followed by a timely one
+    // and a timeout cannot cascade.
+    let send_interval = heartbeat_interval / 2;
+    let mut heartbeat = tokio::time::interval(send_interval);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     let mut errors = Vec::new();
