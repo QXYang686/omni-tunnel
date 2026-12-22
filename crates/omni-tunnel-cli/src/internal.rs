@@ -21,16 +21,21 @@ async fn run_watchdog(interval: u64, count: u32) -> ! {
     let mut reader = BufReader::new(tokio::io::stdin());
     let mut stdout = tokio::io::stdout();
     let mut line = Vec::new();
-    let mut misses = 0u32;
-    let interval = Duration::from_secs(interval);
+    let timeout = Duration::from_secs(interval.saturating_mul(u64::from(count) + 1));
 
     loop {
         line.clear();
-        match tokio::time::timeout(interval, reader.read_until(b'\n', &mut line)).await {
+        match tokio::time::timeout(timeout, reader.read_until(b'\n', &mut line)).await {
             Ok(Ok(0)) => std::process::exit(0),
             Ok(Ok(_)) => {
-                misses = 0;
-                if stdout.write_all(b".").await.is_err() || stdout.flush().await.is_err() {
+                let text = String::from_utf8_lossy(&line);
+                if let Some(id) = text.trim_end_matches(['\r', '\n']).strip_prefix("PING ")
+                    && (stdout
+                        .write_all(format!("PONG {id}\n").as_bytes())
+                        .await
+                        .is_err()
+                        || stdout.flush().await.is_err())
+                {
                     std::process::exit(0);
                 }
             }
@@ -39,14 +44,12 @@ async fn run_watchdog(interval: u64, count: u32) -> ! {
                 std::process::exit(1);
             }
             Err(_) => {
-                misses = misses.saturating_add(1);
-                if misses > count {
-                    write_stderr(&format!(
-                        "remote watchdog missed {misses} heartbeats; disconnecting\n"
-                    ));
-                    kill_parent();
-                    std::process::exit(0);
-                }
+                write_stderr(&format!(
+                    "remote watchdog missed pings for {}s; disconnecting\n",
+                    timeout.as_secs()
+                ));
+                kill_parent();
+                std::process::exit(0);
             }
         }
     }
