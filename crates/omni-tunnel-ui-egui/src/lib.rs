@@ -21,6 +21,78 @@ use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIc
 const MAX_LOG_LINES: usize = 2000;
 const PROFILE_MENU_PREFIX: &str = "profile:";
 
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct GuiSettings {
+    profiles: Option<PathBuf>,
+}
+
+fn settings_file() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .map(|base| base.join("omni-tunnel").join("gui.toml"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+        Some(base.join("omni-tunnel").join("gui.toml"))
+    }
+}
+
+fn load_settings() -> GuiSettings {
+    let Some(path) = settings_file() else {
+        return GuiSettings::default();
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(contents) => toml::from_str(&contents).unwrap_or_else(|err| {
+            tracing::warn!(
+                error = %err,
+                path = %path.display(),
+                "failed to parse GUI settings; using defaults"
+            );
+            GuiSettings::default()
+        }),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => GuiSettings::default(),
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                path = %path.display(),
+                "failed to read GUI settings; using defaults"
+            );
+            GuiSettings::default()
+        }
+    }
+}
+
+fn save_settings(settings: &GuiSettings) -> Result<()> {
+    let path = settings_file().context("could not determine the GUI settings path")?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    let contents = toml::to_string(settings).context("failed to serialize GUI settings")?;
+    std::fs::write(&path, contents)
+        .with_context(|| format!("failed to write {}", path.display()))?;
+    Ok(())
+}
+
+fn initial_profiles_source(settings: &GuiSettings) -> String {
+    std::env::var("OMNI_TUNNEL_CONFIG")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            settings
+                .profiles
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .filter(|value| !value.trim().is_empty())
+        })
+        .unwrap_or_else(|| "config.toml".to_owned())
+}
+
 fn expand_home(path: PathBuf) -> PathBuf {
     if let Ok(rest) = path.strip_prefix("~")
         && let Some(home) = std::env::var_os("HOME")
@@ -322,8 +394,8 @@ pub struct DesktopApp {
 impl DesktopApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Result<Self> {
         let controller = AppController::new()?;
-        let profiles_source =
-            std::env::var("OMNI_TUNNEL_CONFIG").unwrap_or_else(|_| "config.toml".to_owned());
+        let settings = load_settings();
+        let profiles_source = initial_profiles_source(&settings);
         let mut source_error = None;
         match profile::load_set(Path::new(profiles_source.trim())) {
             Ok(references) => controller.set_profiles(
@@ -410,6 +482,11 @@ impl DesktopApp {
                 );
                 self.source_error = None;
                 self.push_log(&format!("loaded {count} profile(s) from {source}"));
+                if let Err(err) = save_settings(&GuiSettings {
+                    profiles: Some(PathBuf::from(&source)),
+                }) {
+                    self.push_log(&format!("failed to save GUI settings: {err:#}"));
+                }
             }
             Err(err) => {
                 let message = format!("{err:#}");

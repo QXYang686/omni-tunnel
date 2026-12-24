@@ -2934,6 +2934,8 @@ dependencies = [
  "omni-tunnel-app",
  "omni-tunnel-core",
  "rfd",
+ "serde",
+ "toml",
  "tracing",
  "tray-icon",
 ]

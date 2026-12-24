@@ -102,7 +102,12 @@ The profile source path can be any of the following:
   [profiles.example.toml](profiles.example.toml) for a commented example.
 
 The `File...` and `Folder...` buttons next to the Profiles field open the
-native picker for a profile/manifest file or a profile directory.
+native picker for a profile/manifest file or a profile directory. The last
+successfully loaded source is remembered across launches and used when
+`OMNI_TUNNEL_CONFIG` is not set. It is stored in
+`$XDG_CONFIG_HOME/omni-tunnel/gui.toml` (falling back to
+`~/.config/omni-tunnel/gui.toml`, or `%APPDATA%\omni-tunnel\gui.toml` on
+Windows).
 
 The window lists every discovered profile and can start and stop each profile
 individually. In the tray menu, each profile has its own check item: it is
