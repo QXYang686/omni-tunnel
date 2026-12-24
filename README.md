@@ -101,6 +101,9 @@ The profile source path can be any of the following:
   `name` is optional and defaults to the target file's stem. See
   [profiles.example.toml](profiles.example.toml) for a commented example.
 
+The `File...` and `Folder...` buttons next to the Profiles field open the
+native picker for a profile/manifest file or a profile directory.
+
 The window lists every discovered profile and can start and stop each profile
 individually. In the tray menu, each profile has its own check item: it is
 checked while that profile is running, and clicking it toggles that profile.

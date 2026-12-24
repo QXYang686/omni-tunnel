@@ -21,6 +21,49 @@ use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIc
 const MAX_LOG_LINES: usize = 2000;
 const PROFILE_MENU_PREFIX: &str = "profile:";
 
+fn expand_home(path: PathBuf) -> PathBuf {
+    if let Ok(rest) = path.strip_prefix("~")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join(rest);
+    }
+    path
+}
+
+fn current_picker_directory(source: &str) -> Option<PathBuf> {
+    let source = source.trim();
+    if source.is_empty() {
+        return None;
+    }
+    let path = expand_home(PathBuf::from(source));
+    if path.is_dir() {
+        return Some(path);
+    }
+    let parent = path.parent()?;
+    if parent.as_os_str().is_empty() || !parent.is_dir() {
+        return None;
+    }
+    Some(parent.to_path_buf())
+}
+
+fn pick_profile_file(source: &str) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new()
+        .set_title("Select profile config or manifest")
+        .add_filter("TOML", &["toml"]);
+    if let Some(directory) = current_picker_directory(source) {
+        dialog = dialog.set_directory(directory);
+    }
+    dialog.pick_file()
+}
+
+fn pick_profile_directory(source: &str) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new().set_title("Select profiles directory");
+    if let Some(directory) = current_picker_directory(source) {
+        dialog = dialog.set_directory(directory);
+    }
+    dialog.pick_folder()
+}
+
 /// Show or hide the macOS Dock icon.
 ///
 /// With the window hidden the app is reachable through the menu bar tray
@@ -570,6 +613,8 @@ impl DesktopApp {
         }
 
         let mut reload_clicked = false;
+        let mut pick_file_clicked = false;
+        let mut pick_folder_clicked = false;
         let mut actions: Vec<(PathBuf, bool)> = Vec::new();
         let mut profiles_source = self.profiles_source.clone();
         let source_error = self.source_error.clone();
@@ -578,8 +623,14 @@ impl DesktopApp {
                 ui.label("Profiles:");
                 ui.add(
                     egui::TextEdit::singleline(&mut profiles_source)
-                        .desired_width(ui.available_width() - 120.0),
+                        .desired_width((ui.available_width() - 190.0).max(120.0)),
                 );
+                if ui.button("File...").clicked() {
+                    pick_file_clicked = true;
+                }
+                if ui.button("Folder...").clicked() {
+                    pick_folder_clicked = true;
+                }
                 if ui.button("Reload").clicked() {
                     reload_clicked = true;
                 }
@@ -671,7 +722,17 @@ impl DesktopApp {
         });
 
         self.profiles_source = profiles_source;
-        if reload_clicked {
+        if pick_file_clicked {
+            if let Some(path) = pick_profile_file(&self.profiles_source) {
+                self.profiles_source = path.to_string_lossy().into_owned();
+                self.reload_profiles();
+            }
+        } else if pick_folder_clicked {
+            if let Some(path) = pick_profile_directory(&self.profiles_source) {
+                self.profiles_source = path.to_string_lossy().into_owned();
+                self.reload_profiles();
+            }
+        } else if reload_clicked {
             self.reload_profiles();
         }
         for (path, start) in actions {
