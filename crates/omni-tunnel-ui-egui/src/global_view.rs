@@ -68,16 +68,16 @@ impl Palette {
 
     fn light() -> Self {
         Self {
-            bg: Color32::from_rgb(255, 255, 255),
+            bg: Color32::from_rgb(246, 248, 250),
             panel_border: Color32::from_rgb(208, 215, 222),
-            card: Color32::from_rgb(246, 248, 250),
+            card: Color32::from_rgb(255, 255, 255),
             card_border: Color32::from_rgb(208, 215, 222),
             text: Color32::from_rgb(31, 35, 40),
             sub: Color32::from_rgb(87, 96, 106),
             muted: Color32::from_rgb(110, 119, 129),
             teal: Color32::from_rgb(27, 127, 136),
             ring: Color32::from_rgb(27, 127, 136),
-            pill_fill: Color32::from_rgb(255, 255, 255),
+            pill_fill: Color32::from_rgb(246, 248, 250),
             pill_border: Color32::from_rgb(208, 215, 222),
             egress_fill: Color32::from_rgb(246, 248, 250),
             egress_border: Color32::from_rgb(175, 184, 193),
@@ -331,13 +331,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &AppState) {
             let rect = response.rect;
             let origin = rect.min;
 
-            painter.rect_filled(rect, CornerRadius::same(12), theme.bg);
-            painter.rect_stroke(
-                rect,
-                CornerRadius::same(12),
-                Stroke::new(1.0, theme.panel_border),
-                StrokeKind::Inside,
-            );
+            painter.rect_filled(rect, CornerRadius::same(0), theme.bg);
 
             let top = origin.y + TOP_MARGIN;
             let header_y = top + HEADER_ROW_H * 0.5;

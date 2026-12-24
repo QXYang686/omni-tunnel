@@ -433,6 +433,39 @@ fn apply_theme(ctx: &egui::Context) {
     ctx.set_visuals_of(egui::Theme::Light, light);
 }
 
+fn tab_button(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
+    let dark = ui.visuals().dark_mode;
+    let (fill, stroke, text) = if selected {
+        if dark {
+            (
+                egui::Color32::from_rgb(23, 52, 58),
+                egui::Color32::from_rgb(42, 154, 162),
+                egui::Color32::from_rgb(143, 227, 232),
+            )
+        } else {
+            (
+                egui::Color32::from_rgb(216, 240, 242),
+                egui::Color32::from_rgb(153, 203, 208),
+                egui::Color32::from_rgb(27, 127, 136),
+            )
+        }
+    } else {
+        (
+            egui::Color32::TRANSPARENT,
+            egui::Color32::TRANSPARENT,
+            ui.visuals().text_color(),
+        )
+    };
+    ui.add(
+        egui::Button::new(egui::RichText::new(label).color(text))
+            .fill(fill)
+            .stroke(egui::Stroke::new(1.0, stroke))
+            .corner_radius(egui::CornerRadius::same(16))
+            .min_size(egui::vec2(0.0, 30.0)),
+    )
+    .clicked()
+}
+
 impl DesktopApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Result<Self> {
         apply_theme(&cc.egui_ctx);
@@ -710,25 +743,26 @@ impl DesktopApp {
                         .small(),
                 );
                 ui.separator();
-                if ui
-                    .selectable_label(page == Page::Global, "Global view")
-                    .clicked()
-                {
+                if tab_button(ui, page == Page::Global, "Global view") {
                     page = Page::Global;
                 }
-                if ui
-                    .selectable_label(page == Page::Profiles, "Profiles source")
-                    .clicked()
-                {
+                if tab_button(ui, page == Page::Profiles, "Profiles source") {
                     page = Page::Profiles;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Quit").clicked() {
                         quit_clicked = true;
                     }
-                    ui.label(format!(
-                        "● {jump_count} jump hosts · {flow_count} open flows"
-                    ));
+                    ui.horizontal(|ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                        ui.painter().circle_filled(
+                            rect.center(),
+                            4.0,
+                            egui::Color32::from_rgb(63, 185, 80),
+                        );
+                        ui.label(format!("{jump_count} jump hosts · {flow_count} open flows"));
+                    });
                 });
             });
             if let Some(error) = &tray_error {
