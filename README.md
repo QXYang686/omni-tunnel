@@ -109,6 +109,10 @@ successfully loaded source is remembered across launches and used when
 `~/.config/omni-tunnel/gui.toml`, or `%APPDATA%\omni-tunnel\gui.toml` on
 Windows).
 
+The on/off state of each profile is persisted in the same settings file.
+Profiles that were active when the application exited are started again on
+the next launch (including tray-only launches).
+
 The default window is a global forwarding and proxy view. It gathers open
 flows from active profiles and draws them across a local-host card, the jump
 hosts they traverse, and target-host cards. Endpoints on the local or target

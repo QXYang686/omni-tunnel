@@ -26,6 +26,8 @@ const PROFILE_MENU_PREFIX: &str = "profile:";
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 struct GuiSettings {
     profiles: Option<PathBuf>,
+    #[serde(default)]
+    enabled_profiles: Vec<PathBuf>,
 }
 
 fn settings_file() -> Option<PathBuf> {
@@ -393,6 +395,8 @@ pub struct DesktopApp {
     controller: AppController,
     page: Page,
     profiles_source: String,
+    saved_profiles: Option<PathBuf>,
+    enabled_profiles: Vec<PathBuf>,
     source_error: Option<String>,
     logs: VecDeque<String>,
     tray: Option<Tray>,
@@ -481,21 +485,43 @@ impl DesktopApp {
         let controller = AppController::new()?;
         let settings = load_settings();
         let profiles_source = initial_profiles_source(&settings);
+        let mut saved_profiles = settings.profiles.clone();
+        let mut enabled_profiles = settings.enabled_profiles.clone();
+        enabled_profiles.sort();
+        enabled_profiles.dedup();
         let hide_at_start = started_hidden();
         if hide_at_start {
             set_dock_icon_visible(false);
         }
         let mut source_error = None;
+        let mut startup_errors = Vec::new();
         match profile::load_set(Path::new(profiles_source.trim())) {
-            Ok(references) => controller.set_profiles(
-                references
+            Ok(references) => {
+                let (entries, available): (Vec<ProfileEntry>, Vec<PathBuf>) = references
                     .into_iter()
-                    .map(|reference| ProfileEntry {
-                        name: reference.name,
-                        path: reference.path,
+                    .map(|reference| {
+                        (
+                            ProfileEntry {
+                                name: reference.name,
+                                path: reference.path.clone(),
+                            },
+                            reference.path,
+                        )
                     })
-                    .collect(),
-            ),
+                    .unzip();
+                controller.set_profiles(entries);
+                saved_profiles = Some(PathBuf::from(profiles_source.trim()));
+                for path in &enabled_profiles {
+                    if available.iter().any(|candidate| candidate == path)
+                        && let Err(err) = controller.start_profile(path)
+                    {
+                        startup_errors.push(format!(
+                            "failed to start profile {}: {err:#}",
+                            path.display()
+                        ));
+                    }
+                }
+            }
             Err(err) => source_error = Some(format!("{err:#}")),
         }
 
@@ -520,6 +546,8 @@ impl DesktopApp {
             controller,
             page: Page::Global,
             profiles_source,
+            saved_profiles,
+            enabled_profiles,
             source_error,
             logs: VecDeque::new(),
             tray,
@@ -532,6 +560,12 @@ impl DesktopApp {
         if let Some(error) = app.source_error.clone() {
             app.push_log(&format!("failed to load profiles: {error}"));
         }
+        for error in startup_errors {
+            app.push_log(&error);
+        }
+        if app.source_error.is_none() {
+            app.persist_settings();
+        }
         Ok(app)
     }
 
@@ -541,6 +575,16 @@ impl DesktopApp {
         }
         while self.logs.len() > MAX_LOG_LINES {
             self.logs.pop_front();
+        }
+    }
+
+    fn persist_settings(&mut self) {
+        let settings = GuiSettings {
+            profiles: self.saved_profiles.clone(),
+            enabled_profiles: self.enabled_profiles.clone(),
+        };
+        if let Err(err) = save_settings(&settings) {
+            self.push_log(&format!("failed to save GUI settings: {err:#}"));
         }
     }
 
@@ -577,12 +621,9 @@ impl DesktopApp {
                         .collect(),
                 );
                 self.source_error = None;
+                self.saved_profiles = Some(PathBuf::from(&source));
                 self.push_log(&format!("loaded {count} profile(s) from {source}"));
-                if let Err(err) = save_settings(&GuiSettings {
-                    profiles: Some(PathBuf::from(&source)),
-                }) {
-                    self.push_log(&format!("failed to save GUI settings: {err:#}"));
-                }
+                self.persist_settings();
             }
             Err(err) => {
                 let message = format!("{err:#}");
@@ -698,6 +739,21 @@ impl DesktopApp {
             && let Err(err) = tray.sync(&state)
         {
             tracing::warn!(error = %err, "failed to update tray menu");
+        }
+
+        if !self.quitting && self.source_error.is_none() {
+            let mut active: Vec<PathBuf> = state
+                .profiles
+                .iter()
+                .filter(|profile| profile.state.is_active())
+                .map(|profile| profile.path.clone())
+                .collect();
+            active.sort();
+            active.dedup();
+            if active != self.enabled_profiles {
+                self.enabled_profiles = active;
+                self.persist_settings();
+            }
         }
 
         ctx.request_repaint_after(Duration::from_millis(200));
