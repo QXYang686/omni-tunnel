@@ -20,6 +20,7 @@ use anyhow::{Context as _, Result};
 use omni_tunnel_core::commands::profile::{self, ConnectionConfig, ProfileIo, TaskSpec};
 use omni_tunnel_core::connect::{ConnectionTarget, connector};
 use omni_tunnel_core::runtime::{self, Reporter};
+use omni_tunnel_core::spec::{ForwardRule, ProxyProtocol};
 use omni_tunnel_core::stdio::IoStreams;
 use tokio::io::AsyncWrite;
 use tokio::sync::mpsc;
@@ -70,6 +71,64 @@ pub struct TaskStatus {
     pub last_error: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct HostInfo {
+    pub user: String,
+    pub host: String,
+    pub port: u16,
+}
+
+impl HostInfo {
+    pub fn label(&self) -> String {
+        format!("{}@{}:{}", self.user, self.host, self.port)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EndpointSide {
+    Local,
+    Target,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FlowProtocol {
+    Tcp,
+    Socks,
+    Http,
+    Web,
+}
+
+impl FlowProtocol {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Tcp => "tcp",
+            Self::Socks => "socks",
+            Self::Http => "http",
+            Self::Web => "web",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FlowInfo {
+    pub protocol: FlowProtocol,
+    pub listener_label: String,
+    pub listener_side: EndpointSide,
+    pub exit_label: String,
+    pub exit_side: EndpointSide,
+    pub exit_inside: bool,
+    pub exit_is_egress: bool,
+    pub target: HostInfo,
+    /// Jump hosts in the order they are traversed from listener to exit.
+    pub jumps: Vec<HostInfo>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ProfileTopology {
+    pub target: Option<HostInfo>,
+    pub flows: Vec<FlowInfo>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ProfileState {
     pub name: String,
@@ -80,6 +139,7 @@ pub struct ProfileState {
     pub port: Option<u16>,
     pub tasks: Vec<TaskStatus>,
     pub last_error: Option<String>,
+    pub topology: Option<ProfileTopology>,
     /// Internal: identifies the live runtime session so that updates from an
     /// aborted or replaced session can be dropped. Public only so the state can
     /// be cloned freely.
@@ -468,13 +528,14 @@ impl AppController {
             }
         }
 
-        let loaded = (|| -> Result<(ConnectionTarget, Vec<TaskSpec>)> {
+        let loaded = (|| -> Result<(ConnectionTarget, Vec<TaskSpec>, ProfileTopology)> {
             let profile = profile::load(path)?;
             let target = connection_target(profile.connection)?;
-            Ok((target, profile.tasks))
+            let topology = build_topology(&target, &profile.tasks);
+            Ok((target, profile.tasks, topology))
         })();
 
-        let (target, tasks) = match loaded {
+        let (target, tasks, topology) = match loaded {
             Ok(loaded) => loaded,
             Err(err) => {
                 {
@@ -487,6 +548,7 @@ impl AppController {
                         profile.state = RunState::Error;
                         profile.last_error = Some(format!("{err:#}"));
                         profile.tasks.clear();
+                        profile.topology = None;
                         profile.session_id = session_id;
                     }
                 }
@@ -517,6 +579,7 @@ impl AppController {
             profile.user = Some(target.user.clone());
             profile.port = Some(target.port);
             profile.tasks = task_statuses;
+            profile.topology = Some(topology);
             profile.last_error = None;
             profile.session_id = session_id;
             profile.name.clone()
@@ -630,6 +693,131 @@ fn connection_target(connection: Option<ConnectionConfig>) -> Result<ConnectionT
         jump: connection.jump,
         local_agent: connection.agent,
     })
+}
+
+fn build_topology(target: &ConnectionTarget, tasks: &[TaskSpec]) -> ProfileTopology {
+    let target_host = HostInfo {
+        user: target.user.clone(),
+        host: target.host.clone(),
+        port: target.port,
+    };
+    let jumps: Vec<HostInfo> = target
+        .jump
+        .as_ref()
+        .map(|jump| {
+            jump.hops
+                .iter()
+                .map(|hop| HostInfo {
+                    user: hop.user.clone().unwrap_or_else(|| target.user.clone()),
+                    host: hop.host.clone(),
+                    port: hop.port,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut flows = Vec::new();
+    for task in tasks {
+        if let TaskSpec::Forward { local, remote } = task {
+            for rule in local {
+                flows.push(flow_from_rule(rule, true, &target_host, &jumps));
+            }
+            for rule in remote {
+                flows.push(flow_from_rule(rule, false, &target_host, &jumps));
+            }
+        }
+    }
+    ProfileTopology {
+        target: Some(target_host),
+        flows,
+    }
+}
+
+fn flow_from_rule(
+    rule: &ForwardRule,
+    listener_is_local: bool,
+    target: &HostInfo,
+    jumps: &[HostInfo],
+) -> FlowInfo {
+    let listener_side = if listener_is_local {
+        EndpointSide::Local
+    } else {
+        EndpointSide::Target
+    };
+    let exit_side = if listener_is_local {
+        EndpointSide::Target
+    } else {
+        EndpointSide::Local
+    };
+    let route_jumps = if listener_is_local {
+        jumps.to_vec()
+    } else {
+        jumps.iter().rev().cloned().collect()
+    };
+    match rule {
+        ForwardRule::Tcp(spec) => {
+            let exit_inside = if listener_is_local {
+                is_loopback(&spec.host) || spec.host.eq_ignore_ascii_case(&target.host)
+            } else {
+                is_loopback(&spec.host)
+            };
+            FlowInfo {
+                protocol: FlowProtocol::Tcp,
+                listener_label: format_endpoint(
+                    FlowProtocol::Tcp,
+                    &spec.bind_address,
+                    spec.bind_port,
+                ),
+                listener_side,
+                exit_label: format_endpoint(FlowProtocol::Tcp, &spec.host, spec.host_port),
+                exit_side,
+                exit_inside,
+                exit_is_egress: false,
+                target: target.clone(),
+                jumps: route_jumps,
+            }
+        }
+        ForwardRule::Proxy(spec) => {
+            let protocol = match spec.protocol {
+                ProxyProtocol::Socks5 => FlowProtocol::Socks,
+                ProxyProtocol::Http => FlowProtocol::Http,
+            };
+            FlowInfo {
+                protocol,
+                listener_label: format_endpoint(protocol, &spec.bind_address, spec.bind_port),
+                listener_side,
+                exit_label: "egress".to_owned(),
+                exit_side,
+                exit_inside: false,
+                exit_is_egress: true,
+                target: target.clone(),
+                jumps: route_jumps,
+            }
+        }
+        ForwardRule::Web(spec) => FlowInfo {
+            protocol: FlowProtocol::Web,
+            listener_label: format_endpoint(FlowProtocol::Web, &spec.bind_address, spec.bind_port),
+            listener_side,
+            exit_label: "egress".to_owned(),
+            exit_side,
+            exit_inside: false,
+            exit_is_egress: true,
+            target: target.clone(),
+            jumps: route_jumps,
+        },
+    }
+}
+
+fn format_endpoint(protocol: FlowProtocol, address: &str, port: u16) -> String {
+    let address = if address.contains(':') && !address.starts_with('[') {
+        format!("[{address}]")
+    } else {
+        address.to_owned()
+    };
+    format!("{}://{}:{}", protocol.label(), address, port)
+}
+
+fn is_loopback(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
 }
 
 fn profile_io(events: mpsc::UnboundedSender<AppEvent>, profile: String) -> ProfileIo {
@@ -958,5 +1146,95 @@ mod tests {
         assert!(controller.lock_sessions().is_empty());
         let events = drain_events(&mut controller);
         assert_eq!(state_changed_count(&events), 1);
+    }
+
+    #[test]
+    fn topology_maps_local_and_remote_forward_rules() {
+        let target = ConnectionTarget {
+            host: "workstation.example.com".to_owned(),
+            port: 22,
+            user: "code".to_owned(),
+            identity_file: Vec::new(),
+            password: None,
+            jump: Some("alice@jump.example.com:2222,bob@jump2:22".parse().unwrap()),
+            local_agent: Default::default(),
+        };
+        let tasks = vec![TaskSpec::Forward {
+            local: vec![
+                "9000:192.168.1.1:80".parse().unwrap(),
+                "9001:127.0.0.1:9001".parse().unwrap(),
+                "socks5://127.0.0.1:1080".parse().unwrap(),
+                "web://127.0.0.1:443".parse().unwrap(),
+            ],
+            remote: vec![
+                "9002:127.0.0.1:9003".parse().unwrap(),
+                "http://127.0.0.1:3128".parse().unwrap(),
+            ],
+        }];
+
+        let topology = build_topology(&target, &tasks);
+        assert_eq!(topology.flows.len(), 6);
+        assert_eq!(
+            topology.flows[0].jumps,
+            vec![
+                HostInfo {
+                    user: "alice".to_owned(),
+                    host: "jump.example.com".to_owned(),
+                    port: 2222,
+                },
+                HostInfo {
+                    user: "bob".to_owned(),
+                    host: "jump2".to_owned(),
+                    port: 22,
+                },
+            ]
+        );
+        assert_eq!(topology.flows[0].listener_side, EndpointSide::Local);
+        assert_eq!(topology.flows[0].exit_side, EndpointSide::Target);
+        assert_eq!(topology.flows[0].exit_label, "tcp://192.168.1.1:80");
+        assert!(!topology.flows[0].exit_inside);
+        assert!(!topology.flows[0].exit_is_egress);
+
+        assert!(topology.flows[1].exit_inside);
+        assert_eq!(topology.flows[1].exit_label, "tcp://127.0.0.1:9001");
+
+        let socks = &topology.flows[2];
+        assert_eq!(socks.protocol, FlowProtocol::Socks);
+        assert_eq!(socks.listener_label, "socks://127.0.0.1:1080");
+        assert_eq!(socks.exit_label, "egress");
+        assert!(socks.exit_is_egress);
+        assert_eq!(socks.exit_side, EndpointSide::Target);
+
+        let web = &topology.flows[3];
+        assert_eq!(web.protocol, FlowProtocol::Web);
+        assert_eq!(web.listener_label, "web://127.0.0.1:443");
+
+        let remote_tcp = &topology.flows[4];
+        assert_eq!(remote_tcp.listener_side, EndpointSide::Target);
+        assert_eq!(remote_tcp.exit_side, EndpointSide::Local);
+        assert_eq!(remote_tcp.exit_label, "tcp://127.0.0.1:9003");
+        assert!(remote_tcp.exit_inside);
+        assert_eq!(
+            remote_tcp.jumps,
+            vec![
+                HostInfo {
+                    user: "bob".to_owned(),
+                    host: "jump2".to_owned(),
+                    port: 22,
+                },
+                HostInfo {
+                    user: "alice".to_owned(),
+                    host: "jump.example.com".to_owned(),
+                    port: 2222,
+                },
+            ]
+        );
+
+        let remote_http = &topology.flows[5];
+        assert_eq!(remote_http.protocol, FlowProtocol::Http);
+        assert_eq!(remote_http.listener_side, EndpointSide::Target);
+        assert_eq!(remote_http.exit_side, EndpointSide::Local);
+        assert!(remote_http.exit_is_egress);
+        assert_eq!(remote_http.exit_label, "egress");
     }
 }

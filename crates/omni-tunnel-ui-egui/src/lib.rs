@@ -18,6 +18,8 @@ use omni_tunnel_core::commands::profile;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
+mod global_view;
+
 const MAX_LOG_LINES: usize = 2000;
 const PROFILE_MENU_PREFIX: &str = "profile:";
 
@@ -389,6 +391,7 @@ fn install_tray_handlers(ctx: &egui::Context) -> Receiver<TrayAction> {
 
 pub struct DesktopApp {
     controller: AppController,
+    page: Page,
     profiles_source: String,
     source_error: Option<String>,
     logs: VecDeque<String>,
@@ -400,8 +403,28 @@ pub struct DesktopApp {
     start_hidden: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Global,
+    Profiles,
+}
+
+fn apply_theme(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = egui::Color32::from_rgb(13, 17, 23);
+    visuals.window_fill = egui::Color32::from_rgb(15, 22, 32);
+    visuals.faint_bg_color = egui::Color32::from_rgb(22, 31, 40);
+    visuals.extreme_bg_color = egui::Color32::from_rgb(10, 15, 20);
+    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(24, 35, 46);
+    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(31, 45, 58);
+    visuals.widgets.active.bg_fill = egui::Color32::from_rgb(42, 154, 162);
+    visuals.selection.bg_fill = egui::Color32::from_rgb(42, 154, 162);
+    ctx.set_visuals(visuals);
+}
+
 impl DesktopApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Result<Self> {
+        apply_theme(&cc.egui_ctx);
         let controller = AppController::new()?;
         let settings = load_settings();
         let profiles_source = initial_profiles_source(&settings);
@@ -442,6 +465,7 @@ impl DesktopApp {
 
         let mut app = Self {
             controller,
+            page: Page::Global,
             profiles_source,
             source_error,
             logs: VecDeque::new(),
@@ -654,28 +678,49 @@ impl DesktopApp {
 
     fn render(&mut self, ui: &mut egui::Ui) {
         let state = self.controller.state_snapshot();
-        let running = state
-            .profiles
-            .iter()
-            .filter(|profile| profile.state.is_active())
-            .count();
+        let (jump_count, flow_count) = global_view::summary(&state);
         let mut quit_clicked = false;
+        let mut page = self.page;
+        let mut reload_clicked = false;
+        let mut pick_file_clicked = false;
+        let mut pick_folder_clicked = false;
+        let mut clear_logs = false;
+        let mut profile_actions: Vec<(PathBuf, bool)> = Vec::new();
+        let mut profiles_source = self.profiles_source.clone();
+        let source_error = self.source_error.clone();
+        let tray_error = self.tray_error.clone();
 
         egui::Panel::top("header").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("omni-tunnel");
+                ui.label(
+                    egui::RichText::new("Global forwarding & proxy view")
+                        .weak()
+                        .small(),
+                );
                 ui.separator();
-                ui.label(format!(
-                    "Profiles: {running}/{} running",
-                    state.profiles.len()
-                ));
+                if ui
+                    .selectable_label(page == Page::Global, "Global view")
+                    .clicked()
+                {
+                    page = Page::Global;
+                }
+                if ui
+                    .selectable_label(page == Page::Profiles, "Profiles source")
+                    .clicked()
+                {
+                    page = Page::Profiles;
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Quit").clicked() {
                         quit_clicked = true;
                     }
+                    ui.label(format!(
+                        "● {jump_count} jump hosts · {flow_count} open flows"
+                    ));
                 });
             });
-            if let Some(error) = &self.tray_error {
+            if let Some(error) = &tray_error {
                 ui.colored_label(
                     egui::Color32::from_rgb(180, 120, 40),
                     format!("Tray icon unavailable: {error}"),
@@ -685,139 +730,144 @@ impl DesktopApp {
         if quit_clicked {
             self.quit(ui.ctx());
         }
+        self.page = page;
 
-        let mut clear_logs = false;
-        egui::Panel::bottom("logs")
-            .resizable(true)
-            .default_size(220.0)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Logs");
-                    if ui.button("Clear").clicked() {
-                        clear_logs = true;
-                    }
+        match page {
+            Page::Global => {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    global_view::show(ui, &state);
                 });
-                egui::ScrollArea::vertical()
-                    .stick_to_bottom(true)
+            }
+            Page::Profiles => {
+                egui::Panel::bottom("logs")
+                    .resizable(true)
+                    .default_size(140.0)
                     .show(ui, |ui| {
-                        for line in &self.logs {
-                            ui.monospace(line);
+                        ui.horizontal(|ui| {
+                            ui.label("Logs");
+                            if ui.button("Clear").clicked() {
+                                clear_logs = true;
+                            }
+                        });
+                        egui::ScrollArea::vertical()
+                            .stick_to_bottom(true)
+                            .show(ui, |ui| {
+                                for line in &self.logs {
+                                    ui.monospace(line);
+                                }
+                            });
+                    });
+
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Profiles source:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut profiles_source)
+                                .desired_width((ui.available_width() - 190.0).max(120.0)),
+                        );
+                        if ui.button("File...").clicked() {
+                            pick_file_clicked = true;
+                        }
+                        if ui.button("Folder...").clicked() {
+                            pick_folder_clicked = true;
+                        }
+                        if ui.button("Reload").clicked() {
+                            reload_clicked = true;
                         }
                     });
-            });
+                    if let Some(error) = &source_error {
+                        ui.colored_label(egui::Color32::LIGHT_RED, error);
+                    }
+                    ui.separator();
+                    if state.profiles.is_empty() {
+                        ui.label("No profiles loaded.");
+                    }
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for (index, profile) in state.profiles.iter().enumerate() {
+                            ui.push_id(index, |ui| {
+                                ui.group(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.strong(&profile.name);
+                                        ui.label(profile.state.label());
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .add_enabled(
+                                                        profile.state.is_active(),
+                                                        egui::Button::new("Stop"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    profile_actions
+                                                        .push((profile.path.clone(), false));
+                                                }
+                                                if ui
+                                                    .add_enabled(
+                                                        !profile.state.is_active(),
+                                                        egui::Button::new("Start"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    profile_actions
+                                                        .push((profile.path.clone(), true));
+                                                }
+                                            },
+                                        );
+                                    });
+                                    if let (Some(user), Some(host), Some(port)) =
+                                        (&profile.user, &profile.host, profile.port)
+                                    {
+                                        ui.label(format!("Target: {user}@{host}:{port}"));
+                                    } else {
+                                        ui.label(format!("Path: {}", profile.path.display()));
+                                    }
+                                    if let Some(error) = &profile.last_error {
+                                        ui.colored_label(egui::Color32::LIGHT_RED, error);
+                                    }
+                                    if !profile.tasks.is_empty() {
+                                        ui.add_space(4.0);
+                                        egui::Grid::new((index, "tasks"))
+                                            .num_columns(4)
+                                            .striped(true)
+                                            .show(ui, |ui| {
+                                                ui.strong("Task");
+                                                ui.strong("Kind");
+                                                ui.strong("State");
+                                                ui.strong("Detail");
+                                                ui.end_row();
+                                                for task in &profile.tasks {
+                                                    ui.label(&task.label);
+                                                    ui.label(&task.kind);
+                                                    ui.label(if task.running {
+                                                        "running"
+                                                    } else {
+                                                        "stopped"
+                                                    });
+                                                    let detail = task
+                                                        .last_error
+                                                        .clone()
+                                                        .or_else(|| {
+                                                            task.last_code
+                                                                .map(|code| format!("exit {code}"))
+                                                        })
+                                                        .unwrap_or_default();
+                                                    ui.label(detail);
+                                                    ui.end_row();
+                                                }
+                                            });
+                                    }
+                                });
+                            });
+                        }
+                    });
+                });
+            }
+        }
+
         if clear_logs {
             self.logs.clear();
         }
-
-        let mut reload_clicked = false;
-        let mut pick_file_clicked = false;
-        let mut pick_folder_clicked = false;
-        let mut actions: Vec<(PathBuf, bool)> = Vec::new();
-        let mut profiles_source = self.profiles_source.clone();
-        let source_error = self.source_error.clone();
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Profiles:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut profiles_source)
-                        .desired_width((ui.available_width() - 190.0).max(120.0)),
-                );
-                if ui.button("File...").clicked() {
-                    pick_file_clicked = true;
-                }
-                if ui.button("Folder...").clicked() {
-                    pick_folder_clicked = true;
-                }
-                if ui.button("Reload").clicked() {
-                    reload_clicked = true;
-                }
-            });
-            if let Some(error) = &source_error {
-                ui.colored_label(egui::Color32::LIGHT_RED, error);
-            }
-            ui.separator();
-            if state.profiles.is_empty() {
-                ui.label("No profiles loaded.");
-            }
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for (index, profile) in state.profiles.iter().enumerate() {
-                    ui.push_id(index, |ui| {
-                        ui.group(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.strong(&profile.name);
-                                ui.label(profile.state.label());
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui
-                                            .add_enabled(
-                                                profile.state.is_active(),
-                                                egui::Button::new("Stop"),
-                                            )
-                                            .clicked()
-                                        {
-                                            actions.push((profile.path.clone(), false));
-                                        }
-                                        if ui
-                                            .add_enabled(
-                                                !profile.state.is_active(),
-                                                egui::Button::new("Start"),
-                                            )
-                                            .clicked()
-                                        {
-                                            actions.push((profile.path.clone(), true));
-                                        }
-                                    },
-                                );
-                            });
-                            if let (Some(user), Some(host), Some(port)) =
-                                (&profile.user, &profile.host, profile.port)
-                            {
-                                ui.label(format!("Target: {user}@{host}:{port}"));
-                            } else {
-                                ui.label(format!("Path: {}", profile.path.display()));
-                            }
-                            if let Some(error) = &profile.last_error {
-                                ui.colored_label(egui::Color32::LIGHT_RED, error);
-                            }
-                            if !profile.tasks.is_empty() {
-                                ui.add_space(4.0);
-                                egui::Grid::new((index, "tasks"))
-                                    .num_columns(4)
-                                    .striped(true)
-                                    .show(ui, |ui| {
-                                        ui.strong("Task");
-                                        ui.strong("Kind");
-                                        ui.strong("State");
-                                        ui.strong("Detail");
-                                        ui.end_row();
-                                        for task in &profile.tasks {
-                                            ui.label(&task.label);
-                                            ui.label(&task.kind);
-                                            ui.label(if task.running {
-                                                "running"
-                                            } else {
-                                                "stopped"
-                                            });
-                                            let detail = task
-                                                .last_error
-                                                .clone()
-                                                .or_else(|| {
-                                                    task.last_code
-                                                        .map(|code| format!("exit {code}"))
-                                                })
-                                                .unwrap_or_default();
-                                            ui.label(detail);
-                                            ui.end_row();
-                                        }
-                                    });
-                            }
-                        });
-                    });
-                }
-            });
-        });
-
         self.profiles_source = profiles_source;
         if pick_file_clicked {
             if let Some(path) = pick_profile_file(&self.profiles_source) {
@@ -832,7 +882,7 @@ impl DesktopApp {
         } else if reload_clicked {
             self.reload_profiles();
         }
-        for (path, start) in actions {
+        for (path, start) in profile_actions {
             if start {
                 self.start_profile(&path);
             } else {
@@ -861,8 +911,8 @@ pub fn run() -> Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("omni-tunnel")
             .with_app_id("omni-tunnel")
-            .with_inner_size([920.0, 680.0])
-            .with_min_inner_size([640.0, 440.0]),
+            .with_inner_size([1280.0, 820.0])
+            .with_min_inner_size([900.0, 600.0]),
         ..Default::default()
     };
 

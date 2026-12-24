@@ -109,6 +109,18 @@ successfully loaded source is remembered across launches and used when
 `~/.config/omni-tunnel/gui.toml`, or `%APPDATA%\omni-tunnel\gui.toml` on
 Windows).
 
+The default window is a global forwarding and proxy view. It gathers open
+flows from active profiles and draws them across a local-host card, the jump
+hosts they traverse, and target-host cards. Endpoints on the local or target
+host stay inside their card; destinations beyond a host are drawn outside the
+card. Line styles encode the protocol (`tcp` solid, `socks` dashed, `http`
+dotted, `web` dash-dot), while line colors distinguish individual connections.
+Shared jump hosts are drawn once.
+
+Profile source configuration, the profile list, and logs live on the
+`Profiles source` page, alongside the file picker buttons. The interface uses
+a dark theme matching the diagram.
+
 The window lists every discovered profile and can start and stop each profile
 individually. In the tray menu, each profile has its own check item: it is
 checked while that profile is running, and clicking it toggles that profile.
