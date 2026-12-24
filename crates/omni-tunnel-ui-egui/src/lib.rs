@@ -19,6 +19,31 @@ use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIc
 
 const MAX_LOG_LINES: usize = 2000;
 
+/// Show or hide the macOS Dock icon.
+///
+/// With the window hidden the app is reachable through the menu bar tray
+/// only, so it should not also appear in the Dock. Showing the window makes
+/// it a regular app again.
+#[cfg(target_os = "macos")]
+fn set_dock_icon_visible(visible: bool) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let policy = if visible {
+        NSApplicationActivationPolicy::Regular
+    } else {
+        NSApplicationActivationPolicy::Accessory
+    };
+    let _ = app.setActivationPolicy(policy);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_dock_icon_visible(_visible: bool) {}
+
 enum TrayAction {
     Menu(MenuEvent),
     Tray(TrayIconEvent),
@@ -155,6 +180,7 @@ pub struct DesktopApp {
     tray_events: Option<Receiver<TrayAction>>,
     tray_error: Option<String>,
     quitting: bool,
+    awaiting_first_frame: bool,
     last_tray_state: Option<RunState>,
 }
 
@@ -183,6 +209,7 @@ impl DesktopApp {
             tray_events,
             tray_error,
             quitting: false,
+            awaiting_first_frame: true,
             last_tray_state: None,
         })
     }
@@ -208,6 +235,7 @@ impl DesktopApp {
     }
 
     fn show_window(&self, ctx: &egui::Context) {
+        set_dock_icon_visible(true);
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
@@ -223,6 +251,14 @@ impl DesktopApp {
     }
 
     fn tick(&mut self, ctx: &egui::Context) {
+        if self.awaiting_first_frame {
+            // eframe 0.38 creates the window hidden and only reveals it after
+            // the first full UI pass. While hidden it runs `logic` only, so
+            // without this command `ui` never runs and the window never
+            // becomes visible.
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        }
+
         while let Some(event) = self.controller.try_recv_event() {
             if let AppEvent::Log(line) = event {
                 self.push_log(&line);
@@ -261,6 +297,8 @@ impl DesktopApp {
         if !self.quitting && ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            // The window is hidden now; keep the app in the menu bar only.
+            set_dock_icon_visible(false);
         }
 
         let state = self.controller.state_snapshot();
@@ -434,6 +472,7 @@ impl eframe::App for DesktopApp {
         let ctx = ui.ctx().clone();
         self.tick(&ctx);
         self.render(ui);
+        self.awaiting_first_frame = false;
     }
 }
 
