@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail};
 use russh::keys::{PrivateKeyWithHashAlg, load_secret_key};
 
 use super::Connection;
+use super::agent::LocalAgentConfig;
 
 /// Authenticate using explicit private keys and/or a password. When neither is
 /// supplied, identities from the ssh-agent at `SSH_AUTH_SOCK` are tried.
@@ -21,6 +22,7 @@ pub async fn authenticate(
     user: &str,
     identity_files: &[PathBuf],
     password: Option<&str>,
+    local_agent: &LocalAgentConfig,
 ) -> Result<()> {
     let mut authenticated = false;
     let mut method = None;
@@ -72,10 +74,10 @@ pub async fn authenticate(
             method = Some("password");
         } else if !identity_files.is_empty() {
             bail!("public key authentication rejected for user {user}");
-        } else if agent_configured() {
+        } else if agent_available(local_agent) {
             attempts = attempts.saturating_add(1);
             tracing::debug!(user, attempt = attempts, "trying ssh-agent authentication");
-            authenticate_with_agent(connection, user).await?;
+            authenticate_with_agent(connection, user, local_agent).await?;
             method = Some("ssh-agent");
         } else {
             bail!("no authentication method available");
@@ -115,15 +117,36 @@ pub fn agent_configured() -> bool {
     }
 }
 
+/// Whether an ssh-agent may be used for authentication with the given
+/// configuration. An explicit socket/pipe path is always considered available;
+/// connection attempts report a precise error if it cannot be reached.
+pub fn agent_available(config: &LocalAgentConfig) -> bool {
+    match config {
+        LocalAgentConfig::Disabled => false,
+        LocalAgentConfig::Path(_) => true,
+        LocalAgentConfig::Default => agent_configured(),
+    }
+}
+
 #[cfg(unix)]
 #[tracing::instrument(skip_all, fields(user = %user), level = "debug")]
-async fn authenticate_with_agent(connection: &Connection, user: &str) -> Result<()> {
+async fn authenticate_with_agent(
+    connection: &Connection,
+    user: &str,
+    local_agent: &LocalAgentConfig,
+) -> Result<()> {
     use russh::keys::agent::AgentIdentity;
     use russh::keys::agent::client::AgentClient;
 
-    let mut agent = AgentClient::connect_env()
-        .await
-        .context("failed to connect to ssh-agent")?;
+    let mut agent = match local_agent {
+        LocalAgentConfig::Path(path) => AgentClient::connect_uds(path)
+            .await
+            .with_context(|| format!("failed to connect to ssh-agent at {path}"))?,
+        LocalAgentConfig::Default => AgentClient::connect_env()
+            .await
+            .context("failed to connect to ssh-agent")?,
+        LocalAgentConfig::Disabled => bail!("ssh-agent authentication is disabled"),
+    };
     let identities = agent
         .request_identities()
         .await
@@ -177,6 +200,10 @@ async fn authenticate_with_agent(connection: &Connection, user: &str) -> Result<
 }
 
 #[cfg(not(unix))]
-async fn authenticate_with_agent(_connection: &Connection, _user: &str) -> Result<()> {
+async fn authenticate_with_agent(
+    _connection: &Connection,
+    _user: &str,
+    _local_agent: &LocalAgentConfig,
+) -> Result<()> {
     bail!("ssh-agent authentication is not supported on this platform")
 }

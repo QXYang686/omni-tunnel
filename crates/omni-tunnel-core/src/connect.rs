@@ -5,6 +5,7 @@ use std::pin::Pin;
 use anyhow::Result;
 
 use crate::spec::JumpHosts;
+use crate::ssh::agent::LocalAgentConfig;
 use crate::ssh::{Connection, auth, jump};
 
 /// Everything needed to establish an authenticated SSH connection.
@@ -16,6 +17,7 @@ pub struct ConnectionTarget {
     pub identity_file: Vec<PathBuf>,
     pub password: Option<String>,
     pub jump: Option<JumpHosts>,
+    pub local_agent: LocalAgentConfig,
 }
 
 pub async fn establish_connection(target: &ConnectionTarget) -> Result<Connection> {
@@ -40,6 +42,7 @@ pub async fn establish_connection(target: &ConnectionTarget) -> Result<Connectio
         target.jump.as_ref(),
         &target.identity_file,
         target.password.as_deref(),
+        &target.local_agent,
     )
     .await?;
     auth::authenticate(
@@ -47,6 +50,7 @@ pub async fn establish_connection(target: &ConnectionTarget) -> Result<Connectio
         &target.user,
         &target.identity_file,
         target.password.as_deref(),
+        &target.local_agent,
     )
     .await?;
     tracing::info!(

@@ -4,6 +4,7 @@ use anyhow::Result;
 
 use crate::spec::JumpHosts;
 
+use super::agent::LocalAgentConfig;
 use super::{Connection, auth};
 
 /// Connect to the target through the given jump hosts. Jump hosts are
@@ -24,6 +25,7 @@ pub async fn connect_target(
     jumps: Option<&JumpHosts>,
     identity_files: &[PathBuf],
     password: Option<&str>,
+    local_agent: &LocalAgentConfig,
 ) -> Result<Connection> {
     let mut chain = Vec::new();
     let mut incoming_stream = None;
@@ -42,7 +44,7 @@ pub async fn connect_target(
                 Some(stream) => Connection::connect_stream(stream, &spec.host, spec.port).await?,
                 None => Connection::connect(&spec.host, spec.port).await?,
             };
-            auth::authenticate(&hop, user, identity_files, password).await?;
+            auth::authenticate(&hop, user, identity_files, password, local_agent).await?;
 
             let (next_host, next_port) = match jumps.hops.get(index + 1) {
                 Some(next) => (next.host.as_str(), next.port),

@@ -18,6 +18,10 @@ port = 22
 identity_file = ["~/.ssh/id_ed25519"]
 # password = "optional-password"
 # jump = "alice@jump.example.com:22"
+# SSH agent used for connection authentication when no identity_file or
+# password is set. Defaults to SSH_AUTH_SOCK on Unix. Set false to disable
+# agent authentication, or a socket/pipe path to use a specific agent.
+# agent = "/path/to/ssh-agent.sock"
 
 # Agent forwarding setup and remote ~/.ssh/agent.sock symlink.
 [[tasks]]

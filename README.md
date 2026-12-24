@@ -40,6 +40,22 @@ In profiles, `agent = true` uses the platform default and
 `agent = "/path/to/agent.sock"` uses a specific Unix socket or Windows named
 pipe.
 
+### Connection authentication agent
+
+Connection authentication uses `SSH_AUTH_SOCK` when no `identity_file` or
+`password` is configured. In profiles, the agent used for authentication can
+also be selected explicitly:
+
+```toml
+[connection]
+agent = "/path/to/ssh-agent.sock"
+```
+
+`agent = true` uses the platform default, `agent = false` disables agent
+authentication, and a path selects a specific Unix socket or Windows named
+pipe. This is separate from the `agent` task setting, which controls the local
+agent forwarded to the remote host.
+
 ### Remote helper
 
 `agent` and `watchdog` use an omni-tunnel helper binary already installed at

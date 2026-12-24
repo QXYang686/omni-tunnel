@@ -75,6 +75,7 @@ pub struct ConnectionConfig {
     pub identity_file: Vec<PathBuf>,
     pub password: Option<String>,
     pub jump: Option<JumpHosts>,
+    pub agent: LocalAgentConfig,
 }
 
 #[derive(Clone)]
@@ -127,6 +128,8 @@ struct RawConnection {
     identity_file: Vec<PathBuf>,
     password: Option<String>,
     jump: Option<String>,
+    #[serde(default)]
+    agent: Option<RawAgentSetting>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -220,6 +223,14 @@ fn parse_connection(raw: RawConnection, base_dir: &Path) -> Result<ConnectionCon
         ),
         None => None,
     };
+    let agent = match raw.agent {
+        None | Some(RawAgentSetting::Enabled(true)) => LocalAgentConfig::Default,
+        Some(RawAgentSetting::Enabled(false)) => LocalAgentConfig::Disabled,
+        Some(RawAgentSetting::Path(path)) if path.is_empty() => {
+            bail!("connection agent socket/pipe path must not be empty");
+        }
+        Some(RawAgentSetting::Path(path)) => LocalAgentConfig::Path(path),
+    };
     let identity_file = raw
         .identity_file
         .into_iter()
@@ -232,6 +243,7 @@ fn parse_connection(raw: RawConnection, base_dir: &Path) -> Result<ConnectionCon
         identity_file,
         password: raw.password,
         jump,
+        agent,
     })
 }
 
@@ -467,4 +479,54 @@ pub async fn run(
     while join_set.join_next().await.is_some() {}
 
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_connection_agent(agent: Option<RawAgentSetting>) -> Result<ConnectionConfig> {
+        parse_connection(
+            RawConnection {
+                host: None,
+                user: None,
+                port: None,
+                identity_file: Vec::new(),
+                password: None,
+                jump: None,
+                agent,
+            },
+            Path::new("."),
+        )
+    }
+
+    #[test]
+    fn connection_agent_defaults_to_platform_default() {
+        let connection = parse_connection_agent(None).expect("connection should parse");
+        assert_eq!(connection.agent, LocalAgentConfig::Default);
+    }
+
+    #[test]
+    fn connection_agent_accepts_socket_path_and_false() {
+        let connection =
+            parse_connection_agent(Some(RawAgentSetting::Path("/tmp/agent.sock".to_owned())))
+                .expect("connection should parse");
+        assert_eq!(
+            connection.agent,
+            LocalAgentConfig::Path("/tmp/agent.sock".to_owned())
+        );
+
+        let connection = parse_connection_agent(Some(RawAgentSetting::Enabled(false)))
+            .expect("connection should parse");
+        assert_eq!(connection.agent, LocalAgentConfig::Disabled);
+    }
+
+    #[test]
+    fn connection_agent_rejects_empty_path() {
+        let error = match parse_connection_agent(Some(RawAgentSetting::Path(String::new()))) {
+            Err(error) => error,
+            Ok(_) => panic!("empty agent path should be rejected"),
+        };
+        assert!(error.to_string().contains("must not be empty"));
+    }
 }

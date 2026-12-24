@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail};
 
 use omni_tunnel_core::commands::profile::{self, ProfileConfig};
 use omni_tunnel_core::connect::ConnectionTarget;
+use omni_tunnel_core::ssh::agent::LocalAgentConfig;
 use omni_tunnel_core::ssh::auth;
 
 use crate::cli::{Cli, Command, parse_destination};
@@ -74,10 +75,13 @@ pub fn resolve(cli: Cli) -> Result<ResolvedCli> {
         .jump
         .clone()
         .or_else(|| config_connection.and_then(|connection| connection.jump.clone()));
+    let local_agent = config_connection
+        .map(|connection| connection.agent.clone())
+        .unwrap_or(LocalAgentConfig::Default);
 
-    if identity_file.is_empty() && password.is_none() && !auth::agent_configured() {
+    if identity_file.is_empty() && password.is_none() && !auth::agent_available(&local_agent) {
         bail!(
-            "at least one of -i IDENTITY_FILE, --password PASSWORD, or an SSH agent (SSH_AUTH_SOCK) is required"
+            "at least one of -i IDENTITY_FILE, --password PASSWORD, or an SSH agent (SSH_AUTH_SOCK or connection.agent) is required"
         );
     }
 
@@ -88,6 +92,7 @@ pub fn resolve(cli: Cli) -> Result<ResolvedCli> {
         identity_file,
         password,
         jump,
+        local_agent,
     };
 
     Ok(ResolvedCli {

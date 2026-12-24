@@ -394,6 +394,7 @@ fn connection_target(connection: Option<ConnectionConfig>) -> Result<ConnectionT
         identity_file: connection.identity_file,
         password: connection.password,
         jump: connection.jump,
+        local_agent: connection.agent,
     })
 }
 
