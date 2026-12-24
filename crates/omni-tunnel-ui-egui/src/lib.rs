@@ -407,6 +407,15 @@ pub struct DesktopApp {
 enum Page {
     Global,
     Profiles,
+    Logs,
+}
+
+fn page_subtitle(page: Page) -> &'static str {
+    match page {
+        Page::Global => "SSH tunnels, proxies & forwarding",
+        Page::Profiles => "Profile sources & saved configurations",
+        Page::Logs => "Connection & task logs",
+    }
 }
 
 fn apply_theme(ctx: &egui::Context) {
@@ -457,11 +466,11 @@ fn tab_button(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
         )
     };
     ui.add(
-        egui::Button::new(egui::RichText::new(label).color(text))
+        egui::Button::new(egui::RichText::new(label).size(12.5).color(text))
             .fill(fill)
             .stroke(egui::Stroke::new(1.0, stroke))
             .corner_radius(egui::CornerRadius::same(16))
-            .min_size(egui::vec2(0.0, 30.0)),
+            .min_size(egui::vec2(0.0, 32.0)),
     )
     .clicked()
 }
@@ -736,18 +745,20 @@ impl DesktopApp {
 
         egui::Panel::top("header").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("omni-tunnel");
-                ui.label(
-                    egui::RichText::new("Global forwarding & proxy view")
-                        .weak()
-                        .small(),
-                );
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("omni-tunnel").size(24.0).strong());
+                    ui.label(egui::RichText::new(page_subtitle(page)).size(12.0).weak());
+                });
+                ui.add_space(12.0);
                 ui.separator();
                 if tab_button(ui, page == Page::Global, "Global view") {
                     page = Page::Global;
                 }
                 if tab_button(ui, page == Page::Profiles, "Profiles source") {
                     page = Page::Profiles;
+                }
+                if tab_button(ui, page == Page::Logs, "Logs") {
+                    page = Page::Logs;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Quit").clicked() {
@@ -784,26 +795,9 @@ impl DesktopApp {
                 });
             }
             Page::Profiles => {
-                egui::Panel::bottom("logs")
-                    .resizable(true)
-                    .default_size(140.0)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("Logs");
-                            if ui.button("Clear").clicked() {
-                                clear_logs = true;
-                            }
-                        });
-                        egui::ScrollArea::vertical()
-                            .stick_to_bottom(true)
-                            .show(ui, |ui| {
-                                for line in &self.logs {
-                                    ui.monospace(line);
-                                }
-                            });
-                    });
-
                 egui::CentralPanel::default().show(ui, |ui| {
+                    ui.label(egui::RichText::new("Profiles source").strong().size(16.0));
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.label("Profiles source:");
                         ui.add(
@@ -906,6 +900,27 @@ impl DesktopApp {
                             });
                         }
                     });
+                });
+            }
+            Page::Logs => {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Logs").strong().size(16.0));
+                        if ui.button("Clear").clicked() {
+                            clear_logs = true;
+                        }
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            if self.logs.is_empty() {
+                                ui.label("No logs yet.");
+                            }
+                            for line in &self.logs {
+                                ui.monospace(line);
+                            }
+                        });
                 });
             }
         }
