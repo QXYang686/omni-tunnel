@@ -327,7 +327,15 @@ fn autostart() -> Result<AutoLaunch> {
     let mut builder = AutoLaunchBuilder::new();
     builder.set_app_name("omni-tunnel");
     builder.set_app_path(&path);
+    // Launch silently into the tray when started by the OS at login.
+    builder.set_args(&["--hidden"]);
     builder.build().context("failed to configure autostart")
+}
+
+fn started_hidden() -> bool {
+    std::env::args_os()
+        .skip(1)
+        .any(|arg| arg == "--hidden" || arg == "--minimized")
 }
 
 fn build_tray_icon() -> Result<tray_icon::Icon> {
@@ -389,6 +397,7 @@ pub struct DesktopApp {
     tray_error: Option<String>,
     quitting: bool,
     awaiting_first_frame: bool,
+    start_hidden: bool,
 }
 
 impl DesktopApp {
@@ -396,6 +405,10 @@ impl DesktopApp {
         let controller = AppController::new()?;
         let settings = load_settings();
         let profiles_source = initial_profiles_source(&settings);
+        let hide_at_start = started_hidden();
+        if hide_at_start {
+            set_dock_icon_visible(false);
+        }
         let mut source_error = None;
         match profile::load_set(Path::new(profiles_source.trim())) {
             Ok(references) => controller.set_profiles(
@@ -421,6 +434,11 @@ impl DesktopApp {
                 (None, None, Some(format!("{err:#}")))
             }
         };
+        // Without a tray icon there would be no way to reach a hidden window.
+        let start_hidden = hide_at_start && tray.is_some();
+        if hide_at_start && !start_hidden {
+            set_dock_icon_visible(true);
+        }
 
         let mut app = Self {
             controller,
@@ -432,6 +450,7 @@ impl DesktopApp {
             tray_error,
             quitting: false,
             awaiting_first_frame: true,
+            start_hidden,
         };
         if let Some(error) = app.source_error.clone() {
             app.push_log(&format!("failed to load profiles: {error}"));
@@ -496,7 +515,8 @@ impl DesktopApp {
         }
     }
 
-    fn show_window(&self, ctx: &egui::Context) {
+    fn show_window(&mut self, ctx: &egui::Context) {
+        self.start_hidden = false;
         set_dock_icon_visible(true);
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -513,7 +533,7 @@ impl DesktopApp {
     }
 
     fn tick(&mut self, ctx: &egui::Context) {
-        if self.awaiting_first_frame {
+        if self.awaiting_first_frame && !self.start_hidden {
             // eframe 0.38 creates the window hidden and only reveals it after
             // the first full UI pass. While hidden it runs `logic` only, so
             // without this command `ui` never runs and the window never

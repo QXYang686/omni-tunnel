@@ -113,7 +113,9 @@ The window lists every discovered profile and can start and stop each profile
 individually. In the tray menu, each profile has its own check item: it is
 checked while that profile is running, and clicking it toggles that profile.
 The tray menu also provides Start all / Stop all, showing the window, toggling
-start at login, and quitting. Closing the window hides it to the tray.
+start at login, and quitting. Closing the window hides it to the tray, and
+starting at login launches the app hidden in the tray instead of showing the
+window.
 On Linux the tray uses the StatusNotifierItem/KSNI backend; GNOME requires an
 AppIndicator/StatusNotifierItem extension.
 
