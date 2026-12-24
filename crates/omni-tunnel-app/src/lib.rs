@@ -3,9 +3,14 @@
 //! The desktop frontend talks to this crate through plain Rust state snapshots
 //! and events. No UI toolkit types are exposed here, so the view layer can be
 //! replaced independently.
+//!
+//! A controller owns one independent runtime session per profile path. Each
+//! session gets a monotonically increasing id; events and state updates coming
+//! from a session whose id no longer matches the profile are discarded.
 
+use std::collections::{HashMap, HashSet};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -23,6 +28,12 @@ use tracing_subscriber::filter::Targets;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::fmt::format::FmtSpan;
 use tracing_subscriber::prelude::*;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileEntry {
+    pub name: String,
+    pub path: PathBuf,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RunState {
@@ -44,6 +55,10 @@ impl RunState {
             Self::Error => "Error",
         }
     }
+
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Connecting | Self::Running | Self::Reconnecting)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -56,19 +71,32 @@ pub struct TaskStatus {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct AppState {
+pub struct ProfileState {
+    pub name: String,
+    pub path: PathBuf,
     pub state: RunState,
-    pub config_path: Option<PathBuf>,
     pub host: Option<String>,
     pub user: Option<String>,
     pub port: Option<u16>,
     pub tasks: Vec<TaskStatus>,
     pub last_error: Option<String>,
+    /// Internal: identifies the live runtime session so that updates from an
+    /// aborted or replaced session can be dropped. Public only so the state can
+    /// be cloned freely.
+    pub session_id: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AppState {
+    pub profiles: Vec<ProfileState>,
 }
 
 #[derive(Clone, Debug)]
 pub enum AppEvent {
-    Log(String),
+    Log {
+        profile: Option<String>,
+        line: String,
+    },
     StateChanged,
 }
 
@@ -81,7 +109,10 @@ impl EventWriter {
         let text = String::from_utf8_lossy(bytes);
         let text = text.trim_end_matches(['\r', '\n']);
         if !text.is_empty() {
-            let _ = self.events.send(AppEvent::Log(text.to_owned()));
+            let _ = self.events.send(AppEvent::Log {
+                profile: None,
+                line: text.to_owned(),
+            });
         }
     }
 }
@@ -109,11 +140,12 @@ impl<'a> MakeWriter<'a> for EventWriter {
 
 struct LogWriter {
     events: mpsc::UnboundedSender<AppEvent>,
+    profile: String,
 }
 
 impl LogWriter {
-    fn new(events: mpsc::UnboundedSender<AppEvent>) -> Self {
-        Self { events }
+    fn new(events: mpsc::UnboundedSender<AppEvent>, profile: String) -> Self {
+        Self { events, profile }
     }
 }
 
@@ -126,9 +158,10 @@ impl AsyncWrite for LogWriter {
         let text = String::from_utf8_lossy(buf);
         let text = text.trim_end_matches(['\r', '\n']);
         if !text.is_empty() {
-            let _ = self
-                .events
-                .send(AppEvent::Log(format!("[task output] {text}")));
+            let _ = self.events.send(AppEvent::Log {
+                profile: Some(self.profile.clone()),
+                line: format!("[task output] {text}"),
+            });
         }
         Poll::Ready(Ok(buf.len()))
     }
@@ -143,51 +176,70 @@ impl AsyncWrite for LogWriter {
 }
 
 struct EventReporter {
-    id: u64,
-    generation: Arc<AtomicU64>,
+    path: PathBuf,
+    name: String,
+    session_id: u64,
     state: Arc<Mutex<AppState>>,
     events: mpsc::UnboundedSender<AppEvent>,
 }
 
 impl EventReporter {
-    fn is_current(&self) -> bool {
-        self.generation.load(Ordering::SeqCst) == self.id
+    fn update_profile(&self, update: impl FnOnce(&mut ProfileState)) {
+        let updated =
+            {
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                match state.profiles.iter_mut().find(|profile| {
+                    profile.path == self.path && profile.session_id == self.session_id
+                }) {
+                    Some(profile) => {
+                        update(profile);
+                        true
+                    }
+                    None => false,
+                }
+            };
+        if updated {
+            let _ = self.events.send(AppEvent::StateChanged);
+        }
     }
 
-    fn update_state(&self, update: impl FnOnce(&mut AppState)) {
-        if !self.is_current() {
-            return;
-        }
-        {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            update(&mut state);
-        }
-        let _ = self.events.send(AppEvent::StateChanged);
+    fn is_current(&self) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state
+            .profiles
+            .iter()
+            .any(|profile| profile.path == self.path && profile.session_id == self.session_id)
     }
 
     fn log(&self, message: String) {
         if self.is_current() {
-            let _ = self.events.send(AppEvent::Log(message));
+            let _ = self.events.send(AppEvent::Log {
+                profile: Some(self.name.clone()),
+                line: message,
+            });
         }
     }
 }
 
 impl Reporter for EventReporter {
     fn connected(&self) {
-        self.update_state(|state| {
-            state.state = RunState::Running;
-            state.last_error = None;
+        self.update_profile(|profile| {
+            profile.state = RunState::Running;
+            profile.last_error = None;
         });
     }
 
     fn reconnecting(&self, delay: std::time::Duration) {
-        self.update_state(|state| {
-            state.state = RunState::Reconnecting;
-            state.last_error = None;
-            for task in &mut state.tasks {
+        self.update_profile(|profile| {
+            profile.state = RunState::Reconnecting;
+            profile.last_error = None;
+            for task in &mut profile.tasks {
                 task.running = false;
             }
         });
@@ -198,22 +250,22 @@ impl Reporter for EventReporter {
     }
 
     fn reconnected(&self) {
-        self.update_state(|state| {
-            state.state = RunState::Running;
-            state.last_error = None;
+        self.update_profile(|profile| {
+            profile.state = RunState::Running;
+            profile.last_error = None;
         });
     }
 
     fn reconnect_failed(&self, error: &anyhow::Error) {
-        self.update_state(|state| {
-            state.last_error = Some(format!("{error:#}"));
+        self.update_profile(|profile| {
+            profile.last_error = Some(format!("{error:#}"));
         });
         self.log(format!("reconnect failed: {error:#}"));
     }
 
     fn task_started(&self, label: &str, kind: &str) {
-        self.update_state(|state| {
-            if let Some(task) = state.tasks.iter_mut().find(|task| task.label == label) {
+        self.update_profile(|profile| {
+            if let Some(task) = profile.tasks.iter_mut().find(|task| task.label == label) {
                 task.kind = kind.to_owned();
                 task.running = true;
                 task.last_error = None;
@@ -222,8 +274,8 @@ impl Reporter for EventReporter {
     }
 
     fn task_finished(&self, label: &str, result: &Result<u8, String>) {
-        self.update_state(|state| {
-            if let Some(task) = state.tasks.iter_mut().find(|task| task.label == label) {
+        self.update_profile(|profile| {
+            if let Some(task) = profile.tasks.iter_mut().find(|task| task.label == label) {
                 task.running = false;
                 match result {
                     Ok(code) => {
@@ -240,13 +292,22 @@ impl Reporter for EventReporter {
     }
 }
 
+struct SessionHandle {
+    abort: tokio::task::AbortHandle,
+    #[allow(dead_code)]
+    session_id: u64,
+}
+
 pub struct AppController {
     runtime: tokio::runtime::Runtime,
     state: Arc<Mutex<AppState>>,
+    sessions: Mutex<HashMap<PathBuf, SessionHandle>>,
+    /// Serializes profile lifecycle operations without ever being taken while
+    /// holding the state or session locks.
+    ops: Mutex<()>,
     events: mpsc::UnboundedSender<AppEvent>,
     event_rx: mpsc::UnboundedReceiver<AppEvent>,
-    generation: Arc<AtomicU64>,
-    active: Mutex<Option<tokio::task::AbortHandle>>,
+    next_session_id: AtomicU64,
 }
 
 impl AppController {
@@ -254,7 +315,6 @@ impl AppController {
         let (events, event_rx) = mpsc::unbounded_channel();
         let runtime = tokio::runtime::Runtime::new().context("failed to start async runtime")?;
         let state = Arc::new(Mutex::new(AppState::default()));
-        let generation = Arc::new(AtomicU64::new(0));
 
         let filter = Targets::new()
             .with_default(LevelFilter::WARN)
@@ -278,29 +338,163 @@ impl AppController {
         Ok(Self {
             runtime,
             state,
+            sessions: Mutex::new(HashMap::new()),
+            ops: Mutex::new(()),
             events,
             event_rx,
-            generation,
-            active: Mutex::new(None),
+            // 0 means "no session"; real session ids start at 1.
+            next_session_id: AtomicU64::new(1),
         })
     }
 
-    pub fn state_snapshot(&self) -> AppState {
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, AppState> {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+    }
+
+    fn lock_sessions(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, SessionHandle>> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_ops(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.ops
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn next_session_id(&self) -> u64 {
+        self.next_session_id.fetch_add(1, Ordering::SeqCst)
+    }
+
+    pub fn state_snapshot(&self) -> AppState {
+        self.lock_state().clone()
     }
 
     pub fn try_recv_event(&mut self) -> Option<AppEvent> {
         self.event_rx.try_recv().ok()
     }
 
-    pub fn start_profile(&self, path: PathBuf) -> Result<()> {
-        self.stop_active();
-        let profile = profile::load(&path)?;
-        let target = connection_target(profile.connection)?;
-        let tasks = profile.tasks;
+    /// Replace the profile list with `profiles`, preserving the runtime state
+    /// of profiles whose path is still present.
+    pub fn set_profiles(&self, profiles: Vec<ProfileEntry>) {
+        let _ops = self.lock_ops();
+
+        let removed_paths: Vec<PathBuf> = {
+            let wanted: HashSet<&Path> =
+                profiles.iter().map(|entry| entry.path.as_path()).collect();
+            let state = self.lock_state();
+            state
+                .profiles
+                .iter()
+                .filter(|profile| !wanted.contains(profile.path.as_path()))
+                .map(|profile| profile.path.clone())
+                .collect()
+        };
+
+        // Abort removed sessions before their profiles leave the state.
+        let aborted: Vec<tokio::task::AbortHandle> = {
+            let mut sessions = self.lock_sessions();
+            removed_paths
+                .iter()
+                .filter_map(|path| sessions.remove(path))
+                .map(|session| session.abort)
+                .collect()
+        };
+        for handle in aborted {
+            handle.abort();
+        }
+
+        {
+            let mut state = self.lock_state();
+            let existing: HashMap<PathBuf, ProfileState> = state
+                .profiles
+                .drain(..)
+                .map(|profile| (profile.path.clone(), profile))
+                .collect();
+            let mut next = Vec::with_capacity(profiles.len());
+            for entry in profiles {
+                let mut profile = match existing.get(&entry.path) {
+                    Some(profile) => profile.clone(),
+                    None => ProfileState {
+                        path: entry.path.clone(),
+                        ..ProfileState::default()
+                    },
+                };
+                profile.name = entry.name;
+                profile.path = entry.path;
+                next.push(profile);
+            }
+            state.profiles = next;
+        }
+
+        let _ = self.events.send(AppEvent::StateChanged);
+    }
+
+    /// Start (or restart) the session for the profile at `path`.
+    pub fn start_profile(&self, path: &Path) -> Result<()> {
+        let _ops = self.lock_ops();
+
+        // Any previous session for this profile is aborted first.
+        if let Some(session) = self.lock_sessions().remove(path) {
+            session.abort.abort();
+        }
+
+        let session_id = self.next_session_id();
+
+        // Make sure the profile exists and invalidate updates from old sessions
+        // before doing any file or connection parsing.
+        {
+            let mut state = self.lock_state();
+            if let Some(profile) = state
+                .profiles
+                .iter_mut()
+                .find(|profile| profile.path == path)
+            {
+                profile.session_id = session_id;
+            } else {
+                let name = path
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                state.profiles.push(ProfileState {
+                    name,
+                    path: path.to_path_buf(),
+                    session_id,
+                    ..ProfileState::default()
+                });
+            }
+        }
+
+        let loaded = (|| -> Result<(ConnectionTarget, Vec<TaskSpec>)> {
+            let profile = profile::load(path)?;
+            let target = connection_target(profile.connection)?;
+            Ok((target, profile.tasks))
+        })();
+
+        let (target, tasks) = match loaded {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                {
+                    let mut state = self.lock_state();
+                    if let Some(profile) = state
+                        .profiles
+                        .iter_mut()
+                        .find(|profile| profile.path == path)
+                    {
+                        profile.state = RunState::Error;
+                        profile.last_error = Some(format!("{err:#}"));
+                        profile.tasks.clear();
+                        profile.session_id = session_id;
+                    }
+                }
+                let _ = self.events.send(AppEvent::StateChanged);
+                return Err(err);
+            }
+        };
+
         let task_statuses = tasks
             .iter()
             .enumerate()
@@ -311,73 +505,113 @@ impl AppController {
             })
             .collect();
 
-        let id = self
-            .generation
-            .fetch_add(1, Ordering::SeqCst)
-            .wrapping_add(1);
-        {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *state = AppState {
-                state: RunState::Connecting,
-                config_path: Some(path),
-                host: Some(target.host.clone()),
-                user: Some(target.user.clone()),
-                port: Some(target.port),
-                tasks: task_statuses,
-                last_error: None,
-            };
-        }
+        let name = {
+            let mut state = self.lock_state();
+            let profile = state
+                .profiles
+                .iter_mut()
+                .find(|profile| profile.path == path)
+                .expect("profile was ensured above");
+            profile.state = RunState::Connecting;
+            profile.host = Some(target.host.clone());
+            profile.user = Some(target.user.clone());
+            profile.port = Some(target.port);
+            profile.tasks = task_statuses;
+            profile.last_error = None;
+            profile.session_id = session_id;
+            profile.name.clone()
+        };
         let _ = self.events.send(AppEvent::StateChanged);
 
         let state = self.state.clone();
-        let generation = self.generation.clone();
         let events = self.events.clone();
         let user = target.user.clone();
         let handle = self.runtime.spawn(run_profile_session(
-            id, target, tasks, user, state, generation, events,
+            session_id,
+            path.to_path_buf(),
+            name,
+            target,
+            tasks,
+            user,
+            state,
+            events,
         ));
-        *self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle.abort_handle());
+        self.lock_sessions().insert(
+            path.to_path_buf(),
+            SessionHandle {
+                abort: handle.abort_handle(),
+                session_id,
+            },
+        );
         Ok(())
     }
 
-    pub fn stop_profile(&self) {
-        self.stop_active();
-        self.generation.fetch_add(1, Ordering::SeqCst);
+    /// Stop the session for the profile at `path`.
+    pub fn stop_profile(&self, path: &Path) {
+        let _ops = self.lock_ops();
+
+        if let Some(session) = self.lock_sessions().remove(path) {
+            session.abort.abort();
+        }
+
+        let session_id = self.next_session_id();
         {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.state = RunState::Stopped;
-            state.last_error = None;
-            for task in &mut state.tasks {
-                task.running = false;
+            let mut state = self.lock_state();
+            if let Some(profile) = state
+                .profiles
+                .iter_mut()
+                .find(|profile| profile.path == path)
+            {
+                profile.state = RunState::Stopped;
+                profile.last_error = None;
+                for task in &mut profile.tasks {
+                    task.running = false;
+                }
+                profile.session_id = session_id;
             }
         }
         let _ = self.events.send(AppEvent::StateChanged);
     }
 
-    fn stop_active(&self) {
-        if let Some(handle) = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
-        {
+    /// Stop every session and reset every profile to [`RunState::Stopped`].
+    pub fn stop_all(&self) {
+        let _ops = self.lock_ops();
+
+        let aborted: Vec<tokio::task::AbortHandle> = {
+            let mut sessions = self.lock_sessions();
+            sessions.drain().map(|(_, session)| session.abort).collect()
+        };
+        for handle in aborted {
             handle.abort();
         }
+
+        {
+            let mut state = self.lock_state();
+            for profile in &mut state.profiles {
+                profile.state = RunState::Stopped;
+                profile.last_error = None;
+                for task in &mut profile.tasks {
+                    task.running = false;
+                }
+                profile.session_id = self.next_session_id();
+            }
+        }
+        let _ = self.events.send(AppEvent::StateChanged);
     }
 }
 
 impl Drop for AppController {
     fn drop(&mut self) {
-        self.stop_active();
+        let aborted: Vec<tokio::task::AbortHandle> = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .drain()
+            .map(|(_, session)| session.abort)
+            .collect();
+        for handle in aborted {
+            handle.abort();
+        }
     }
 }
 
@@ -398,35 +632,40 @@ fn connection_target(connection: Option<ConnectionConfig>) -> Result<ConnectionT
     })
 }
 
-fn profile_io(events: mpsc::UnboundedSender<AppEvent>) -> ProfileIo {
+fn profile_io(events: mpsc::UnboundedSender<AppEvent>, profile: String) -> ProfileIo {
     let stdio_events = events.clone();
+    let stdio_profile = profile.clone();
     let stdio: profile::IoStreamsFactory = Arc::new(move || {
         IoStreams::new(
             tokio::io::empty(),
-            LogWriter::new(stdio_events.clone()),
-            LogWriter::new(stdio_events.clone()),
+            LogWriter::new(stdio_events.clone(), stdio_profile.clone()),
+            LogWriter::new(stdio_events.clone(), stdio_profile.clone()),
         )
     });
-    let stderr: profile::StderrFactory = Arc::new(move || Box::new(LogWriter::new(events.clone())));
+    let stderr: profile::StderrFactory =
+        Arc::new(move || Box::new(LogWriter::new(events.clone(), profile.clone())));
     ProfileIo::new(stdio, stderr, false)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_profile_session(
-    id: u64,
+    session_id: u64,
+    path: PathBuf,
+    name: String,
     target: ConnectionTarget,
     tasks: Vec<TaskSpec>,
     user: String,
     state: Arc<Mutex<AppState>>,
-    generation: Arc<AtomicU64>,
     events: mpsc::UnboundedSender<AppEvent>,
 ) {
     let reporter = Arc::new(EventReporter {
-        id,
-        generation: generation.clone(),
+        path: path.clone(),
+        name: name.clone(),
+        session_id,
         state: state.clone(),
         events: events.clone(),
     });
-    let io = profile_io(events.clone());
+    let io = profile_io(events.clone(), name);
     let start_reporter = reporter.clone();
     let result = runtime::run_persistent(
         connector(target),
@@ -441,25 +680,283 @@ async fn run_profile_session(
     )
     .await;
 
-    if generation.load(Ordering::SeqCst) != id {
-        return;
-    }
-    {
+    let updated = {
         let mut state = state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.state = RunState::Stopped;
-        for task in &mut state.tasks {
-            task.running = false;
-        }
-        state.last_error = match result {
-            Ok(0) => None,
-            Ok(code) => Some(format!("profile exited with status {code}")),
-            Err(err) => {
-                state.state = RunState::Error;
-                Some(format!("{err:#}"))
+        match state
+            .profiles
+            .iter_mut()
+            .find(|profile| profile.path == path && profile.session_id == session_id)
+        {
+            Some(profile) => {
+                profile.state = RunState::Stopped;
+                for task in &mut profile.tasks {
+                    task.running = false;
+                }
+                match result {
+                    Ok(0) => profile.last_error = None,
+                    Ok(code) => {
+                        profile.last_error = Some(format!("profile exited with status {code}"));
+                    }
+                    Err(err) => {
+                        profile.state = RunState::Error;
+                        profile.last_error = Some(format!("{err:#}"));
+                    }
+                }
+                true
             }
-        };
+            None => false,
+        }
+    };
+    if updated {
+        let _ = events.send(AppEvent::StateChanged);
     }
-    let _ = events.send(AppEvent::StateChanged);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_path(name: &str) -> PathBuf {
+        let mut path = std::env::temp_dir();
+        path.push(format!(
+            "omni-tunnel-app-test-{}-{name}.toml",
+            std::process::id()
+        ));
+        path
+    }
+
+    fn drain_events(controller: &mut AppController) -> Vec<AppEvent> {
+        let mut events = Vec::new();
+        while let Some(event) = controller.try_recv_event() {
+            events.push(event);
+        }
+        events
+    }
+
+    fn state_changed_count(events: &[AppEvent]) -> usize {
+        events
+            .iter()
+            .filter(|event| matches!(event, AppEvent::StateChanged))
+            .count()
+    }
+
+    fn fake_task(controller: &AppController) -> tokio::task::AbortHandle {
+        controller
+            .runtime
+            .spawn(std::future::pending::<()>())
+            .abort_handle()
+    }
+
+    #[test]
+    fn run_state_activity() {
+        assert!(!RunState::Stopped.is_active());
+        assert!(!RunState::Error.is_active());
+        assert!(RunState::Connecting.is_active());
+        assert!(RunState::Running.is_active());
+        assert!(RunState::Reconnecting.is_active());
+    }
+
+    #[test]
+    fn set_profiles_preserves_existing_state_and_removes_absent_sessions() {
+        let mut controller = AppController::new().unwrap();
+        let a = test_path("set-a");
+        let b = test_path("set-b");
+        let c = test_path("set-c");
+        controller.set_profiles(vec![
+            ProfileEntry {
+                name: "A".to_owned(),
+                path: a.clone(),
+            },
+            ProfileEntry {
+                name: "B".to_owned(),
+                path: b.clone(),
+            },
+        ]);
+        {
+            let mut state = controller.lock_state();
+            let profile = state
+                .profiles
+                .iter_mut()
+                .find(|profile| profile.path == a)
+                .unwrap();
+            profile.state = RunState::Running;
+            profile.session_id = 42;
+            profile.host = Some("example.com".to_owned());
+            profile.tasks = vec![TaskStatus {
+                label: "task 1 (exec)".to_owned(),
+                kind: "exec".to_owned(),
+                running: true,
+                ..TaskStatus::default()
+            }];
+            profile.last_error = Some("previous failure".to_owned());
+        }
+        controller.lock_sessions().insert(
+            b.clone(),
+            SessionHandle {
+                abort: fake_task(&controller),
+                session_id: 7,
+            },
+        );
+        drain_events(&mut controller);
+
+        controller.set_profiles(vec![
+            ProfileEntry {
+                name: "A renamed".to_owned(),
+                path: a.clone(),
+            },
+            ProfileEntry {
+                name: "C".to_owned(),
+                path: c.clone(),
+            },
+        ]);
+
+        let state = controller.state_snapshot();
+        assert_eq!(state.profiles.len(), 2);
+        let kept = &state.profiles[0];
+        assert_eq!(kept.name, "A renamed");
+        assert_eq!(kept.path, a);
+        assert_eq!(kept.state, RunState::Running);
+        assert_eq!(kept.session_id, 42);
+        assert_eq!(kept.host.as_deref(), Some("example.com"));
+        assert_eq!(kept.tasks.len(), 1);
+        assert_eq!(kept.last_error.as_deref(), Some("previous failure"));
+
+        let added = &state.profiles[1];
+        assert_eq!(added.name, "C");
+        assert_eq!(added.path, c);
+        assert_eq!(added.state, RunState::Stopped);
+        assert_eq!(added.session_id, 0);
+        assert!(added.tasks.is_empty());
+        assert!(added.last_error.is_none());
+
+        // The removed profile's session is aborted and forgotten.
+        assert!(!controller.lock_sessions().contains_key(&b));
+        assert!(controller.lock_sessions().is_empty());
+    }
+
+    #[test]
+    fn start_profile_failure_appends_profile_and_marks_error() {
+        let controller = AppController::new().unwrap();
+        let path = test_path("missing");
+        let _ = std::fs::remove_file(&path);
+
+        let result = controller.start_profile(&path);
+        assert!(result.is_err());
+
+        let state = controller.state_snapshot();
+        assert_eq!(state.profiles.len(), 1);
+        let profile = &state.profiles[0];
+        assert_eq!(
+            profile.name,
+            path.file_stem().unwrap().to_string_lossy().into_owned()
+        );
+        assert_eq!(profile.path, path);
+        assert_eq!(profile.state, RunState::Error);
+        assert!(profile.last_error.is_some());
+        assert!(profile.tasks.is_empty());
+        assert!(profile.session_id > 0);
+    }
+
+    #[test]
+    fn stop_profile_resets_state_and_invalidates_session() {
+        let mut controller = AppController::new().unwrap();
+        let path = test_path("stop");
+        controller.set_profiles(vec![ProfileEntry {
+            name: "P".to_owned(),
+            path: path.clone(),
+        }]);
+        {
+            let mut state = controller.lock_state();
+            let profile = &mut state.profiles[0];
+            profile.state = RunState::Reconnecting;
+            profile.last_error = Some("boom".to_owned());
+            profile.session_id = 7;
+            profile.tasks = vec![TaskStatus {
+                label: "task 1 (exec)".to_owned(),
+                kind: "exec".to_owned(),
+                running: true,
+                ..TaskStatus::default()
+            }];
+        }
+        controller.lock_sessions().insert(
+            path.clone(),
+            SessionHandle {
+                abort: fake_task(&controller),
+                session_id: 7,
+            },
+        );
+        drain_events(&mut controller);
+
+        controller.stop_profile(&path);
+
+        let state = controller.state_snapshot();
+        let profile = &state.profiles[0];
+        assert_eq!(profile.state, RunState::Stopped);
+        assert!(profile.last_error.is_none());
+        assert!(!profile.tasks[0].running);
+        assert_ne!(profile.session_id, 7);
+        assert!(profile.session_id > 0);
+        assert!(controller.lock_sessions().is_empty());
+    }
+
+    #[test]
+    fn stop_all_stops_every_profile_with_one_event() {
+        let mut controller = AppController::new().unwrap();
+        let a = test_path("all-a");
+        let b = test_path("all-b");
+        controller.set_profiles(vec![
+            ProfileEntry {
+                name: "A".to_owned(),
+                path: a.clone(),
+            },
+            ProfileEntry {
+                name: "B".to_owned(),
+                path: b.clone(),
+            },
+        ]);
+        {
+            let mut state = controller.lock_state();
+            for profile in &mut state.profiles {
+                profile.state = RunState::Running;
+                profile.last_error = Some("boom".to_owned());
+                profile.session_id = 11;
+                profile.tasks = vec![TaskStatus {
+                    label: "task 1 (exec)".to_owned(),
+                    kind: "exec".to_owned(),
+                    running: true,
+                    ..TaskStatus::default()
+                }];
+            }
+        }
+        controller.lock_sessions().insert(
+            a.clone(),
+            SessionHandle {
+                abort: fake_task(&controller),
+                session_id: 11,
+            },
+        );
+        controller.lock_sessions().insert(
+            b.clone(),
+            SessionHandle {
+                abort: fake_task(&controller),
+                session_id: 11,
+            },
+        );
+        drain_events(&mut controller);
+
+        controller.stop_all();
+
+        let state = controller.state_snapshot();
+        for profile in &state.profiles {
+            assert_eq!(profile.state, RunState::Stopped);
+            assert!(profile.last_error.is_none());
+            assert!(!profile.tasks[0].running);
+            assert_ne!(profile.session_id, 11);
+        }
+        assert!(controller.lock_sessions().is_empty());
+        let events = drain_events(&mut controller);
+        assert_eq!(state_changed_count(&events), 1);
+    }
 }

@@ -1,5 +1,9 @@
 # Example omni-tunnel profile.
 #
+# This is a single profile. It can be used directly as the profile source, as
+# one of the profile files in a directory source, or referenced from a
+# multi-profile manifest (see profiles.example.toml).
+#
 # Run with the default config.toml in the current directory:
 #   cp config.example.toml config.toml
 #   omni-tunnel profile

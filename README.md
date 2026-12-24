@@ -72,13 +72,40 @@ The workspace contains a native, WebView-free desktop application built with
 cargo run -p omni-tunnel-gui
 ```
 
-The application uses the profile format described in
+The application uses the single-profile format described in
 [config.example.toml](config.example.toml). It loads `config.toml` from the
 current working directory by default; set `OMNI_TUNNEL_CONFIG` to use another
-path. The window also contains the profile path field.
+path. The window's Profiles field accepts the same path.
 
-The tray menu supports showing the window, starting and stopping the profile,
-toggling start at login, and quitting. Closing the window hides it to the tray.
+The profile source path can be any of the following:
+
+- A single profile TOML file, which preserves the original behavior. The
+  profile name is the file stem.
+- A directory. The application scans the direct `*.toml` files in that
+  directory, sorts them by filename, and shows one profile per file. It does
+  not recurse into subdirectories.
+- A manifest TOML file that lists profiles:
+
+  ```toml
+  [[profiles]]
+  name = "work"
+  path = "work.toml"
+
+  [[profiles]]
+  name = "home"
+  path = "/absolute/path/home.toml"
+  ```
+
+  Relative paths in a manifest are resolved against the directory containing
+  the manifest; absolute paths and paths beginning with `~` are also accepted.
+  `name` is optional and defaults to the target file's stem. See
+  [profiles.example.toml](profiles.example.toml) for a commented example.
+
+The window lists every discovered profile and can start and stop each profile
+individually. In the tray menu, each profile has its own check item: it is
+checked while that profile is running, and clicking it toggles that profile.
+The tray menu also provides Start all / Stop all, showing the window, toggling
+start at login, and quitting. Closing the window hides it to the tray.
 On Linux the tray uses the StatusNotifierItem/KSNI backend; GNOME requires an
 AppIndicator/StatusNotifierItem extension.
 

@@ -5,7 +5,7 @@
 //! different native UI toolkit does not require touching the core.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
@@ -13,11 +13,13 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use auto_launch::{AutoLaunch, AutoLaunchBuilder};
 use eframe::egui;
-use omni_tunnel_app::{AppController, AppEvent, AppState, RunState};
+use omni_tunnel_app::{AppController, AppEvent, AppState, ProfileEntry, ProfileState};
+use omni_tunnel_core::commands::profile;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 const MAX_LOG_LINES: usize = 2000;
+const PROFILE_MENU_PREFIX: &str = "profile:";
 
 /// Show or hide the macOS Dock icon.
 ///
@@ -49,44 +51,93 @@ enum TrayAction {
     Tray(TrayIconEvent),
 }
 
+struct TrayMenuParts {
+    menu: Menu,
+    status: MenuItem,
+    show: MenuItem,
+    start_all: MenuItem,
+    stop_all: MenuItem,
+    autostart: CheckMenuItem,
+    quit: MenuItem,
+    profiles: Vec<(PathBuf, CheckMenuItem)>,
+}
+
 struct Tray {
     icon: TrayIcon,
     status: MenuItem,
-    start: MenuItem,
-    stop: MenuItem,
+    _show: MenuItem,
+    start_all: MenuItem,
+    stop_all: MenuItem,
     autostart: CheckMenuItem,
+    _quit: MenuItem,
+    profiles: Vec<(PathBuf, CheckMenuItem)>,
+    autostart_checked: bool,
+}
+
+fn profile_menu_id(path: &Path) -> String {
+    format!("{PROFILE_MENU_PREFIX}{}", path.to_string_lossy())
+}
+
+fn build_tray_menu(profiles: &[ProfileState], autostart_enabled: bool) -> Result<TrayMenuParts> {
+    let menu = Menu::new();
+    let status = MenuItem::with_id("status", "Status: 0/0 running", false, None);
+    let show = MenuItem::with_id("show", "Show window", true, None);
+    let start_all = MenuItem::with_id("start-all", "Start all", true, None);
+    let stop_all = MenuItem::with_id("stop-all", "Stop all", false, None);
+    let autostart =
+        CheckMenuItem::with_id("autostart", "Start at login", true, autostart_enabled, None);
+    let quit = MenuItem::with_id("quit", "Quit", true, None);
+
+    let separator1 = PredefinedMenuItem::separator();
+    let separator2 = PredefinedMenuItem::separator();
+    let separator3 = PredefinedMenuItem::separator();
+    menu.append_items(&[&status, &separator1])
+        .context("failed to build tray menu")?;
+
+    let mut profile_items = Vec::with_capacity(profiles.len());
+    for profile in profiles {
+        let item = CheckMenuItem::with_id(
+            profile_menu_id(&profile.path),
+            format!("{} - {}", profile.name, profile.state.label()),
+            true,
+            profile.state.is_active(),
+            None,
+        );
+        menu.append(&item).context("failed to build tray menu")?;
+        profile_items.push((profile.path.clone(), item));
+    }
+
+    menu.append(&separator2)
+        .context("failed to build tray menu")?;
+    menu.append_items(&[&show, &start_all, &stop_all])
+        .context("failed to build tray menu")?;
+    menu.append(&separator3)
+        .context("failed to build tray menu")?;
+    menu.append_items(&[&autostart, &quit])
+        .context("failed to build tray menu")?;
+
+    Ok(TrayMenuParts {
+        menu,
+        status,
+        show,
+        start_all,
+        stop_all,
+        autostart,
+        quit,
+        profiles: profile_items,
+    })
 }
 
 impl Tray {
-    fn new() -> Result<Self> {
-        let menu = Menu::new();
-        let status = MenuItem::with_id("status", "Status: Stopped", false, None);
-        let show = MenuItem::with_id("show", "Show window", true, None);
-        let start = MenuItem::with_id("start", "Start", true, None);
-        let stop = MenuItem::with_id("stop", "Stop", false, None);
-        let quit = MenuItem::with_id("quit", "Quit", true, None);
+    fn new(state: &AppState) -> Result<Self> {
         let autostart_enabled = autostart()
             .ok()
             .and_then(|autostart| autostart.is_enabled().ok())
             .unwrap_or(false);
-        let autostart =
-            CheckMenuItem::with_id("autostart", "Start at login", true, autostart_enabled, None);
-        let separator = PredefinedMenuItem::separator();
-        let separator2 = PredefinedMenuItem::separator();
-        menu.append_items(&[
-            &status,
-            &separator,
-            &show,
-            &start,
-            &stop,
-            &separator2,
-            &autostart,
-            &quit,
-        ])
-        .context("failed to build tray menu")?;
+        let parts = build_tray_menu(&state.profiles, autostart_enabled)?;
 
         let icon = TrayIconBuilder::new()
-            .with_menu(Box::new(menu))
+            .with_menu(Box::new(parts.menu))
             .with_tooltip("omni-tunnel")
             .with_icon(build_tray_icon()?)
             .build()
@@ -94,23 +145,64 @@ impl Tray {
 
         Ok(Self {
             icon,
-            status,
-            start,
-            stop,
-            autostart,
+            status: parts.status,
+            _show: parts.show,
+            start_all: parts.start_all,
+            stop_all: parts.stop_all,
+            autostart: parts.autostart,
+            _quit: parts.quit,
+            profiles: parts.profiles,
+            autostart_checked: autostart_enabled,
         })
     }
 
-    fn update(&self, state: &AppState) {
-        self.status
-            .set_text(format!("Status: {}", state.state.label()));
-        self.start
-            .set_enabled(matches!(state.state, RunState::Stopped | RunState::Error));
-        self.stop
-            .set_enabled(!matches!(state.state, RunState::Stopped));
-        let _ = self
-            .icon
-            .set_tooltip(Some(format!("omni-tunnel: {}", state.state.label())));
+    fn sync(&mut self, state: &AppState) -> Result<()> {
+        let same_profiles = self.profiles.len() == state.profiles.len()
+            && self
+                .profiles
+                .iter()
+                .zip(&state.profiles)
+                .all(|((path, _), profile)| path == &profile.path);
+        if !same_profiles {
+            let parts = build_tray_menu(&state.profiles, self.autostart_checked)?;
+            self.icon.set_menu(Some(Box::new(parts.menu)));
+            self.status = parts.status;
+            self._show = parts.show;
+            self.start_all = parts.start_all;
+            self.stop_all = parts.stop_all;
+            self.autostart = parts.autostart;
+            self._quit = parts.quit;
+            self.profiles = parts.profiles;
+        }
+
+        for (path, item) in &self.profiles {
+            if let Some(profile) = state.profiles.iter().find(|profile| &profile.path == path) {
+                item.set_text(format!("{} - {}", profile.name, profile.state.label()));
+                item.set_checked(profile.state.is_active());
+            }
+        }
+
+        let running = state
+            .profiles
+            .iter()
+            .filter(|profile| profile.state.is_active())
+            .count();
+        self.status.set_text(format!(
+            "Status: {running}/{} running",
+            state.profiles.len()
+        ));
+        self.start_all.set_enabled(
+            state
+                .profiles
+                .iter()
+                .any(|profile| !profile.state.is_active()),
+        );
+        self.stop_all.set_enabled(running > 0);
+        let _ = self.icon.set_tooltip(Some(format!(
+            "omni-tunnel: {running}/{} running",
+            state.profiles.len()
+        )));
+        Ok(())
     }
 }
 
@@ -174,23 +266,37 @@ fn install_tray_handlers(ctx: &egui::Context) -> Receiver<TrayAction> {
 
 pub struct DesktopApp {
     controller: AppController,
-    config_path: String,
+    profiles_source: String,
+    source_error: Option<String>,
     logs: VecDeque<String>,
     tray: Option<Tray>,
     tray_events: Option<Receiver<TrayAction>>,
     tray_error: Option<String>,
     quitting: bool,
     awaiting_first_frame: bool,
-    last_tray_state: Option<RunState>,
 }
 
 impl DesktopApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Result<Self> {
         let controller = AppController::new()?;
-        let config_path =
+        let profiles_source =
             std::env::var("OMNI_TUNNEL_CONFIG").unwrap_or_else(|_| "config.toml".to_owned());
+        let mut source_error = None;
+        match profile::load_set(Path::new(profiles_source.trim())) {
+            Ok(references) => controller.set_profiles(
+                references
+                    .into_iter()
+                    .map(|reference| ProfileEntry {
+                        name: reference.name,
+                        path: reference.path,
+                    })
+                    .collect(),
+            ),
+            Err(err) => source_error = Some(format!("{err:#}")),
+        }
 
-        let (tray, tray_events, tray_error) = match Tray::new() {
+        let state = controller.state_snapshot();
+        let (tray, tray_events, tray_error) = match Tray::new(&state) {
             Ok(tray) => {
                 let events = install_tray_handlers(&cc.egui_ctx);
                 (Some(tray), Some(events), None)
@@ -201,17 +307,21 @@ impl DesktopApp {
             }
         };
 
-        Ok(Self {
+        let mut app = Self {
             controller,
-            config_path,
+            profiles_source,
+            source_error,
             logs: VecDeque::new(),
             tray,
             tray_events,
             tray_error,
             quitting: false,
             awaiting_first_frame: true,
-            last_tray_state: None,
-        })
+        };
+        if let Some(error) = app.source_error.clone() {
+            app.push_log(&format!("failed to load profiles: {error}"));
+        }
+        Ok(app)
     }
 
     fn push_log(&mut self, line: &str) {
@@ -223,14 +333,46 @@ impl DesktopApp {
         }
     }
 
-    fn start_profile(&mut self) {
-        let path = self.config_path.trim();
-        if path.is_empty() {
-            self.push_log("config path is empty");
+    fn start_profile(&mut self, path: &Path) {
+        if let Err(err) = self.controller.start_profile(path) {
+            self.push_log(&format!(
+                "failed to start profile {}: {err:#}",
+                path.display()
+            ));
+        }
+    }
+
+    fn stop_profile(&mut self, path: &Path) {
+        self.controller.stop_profile(path);
+    }
+
+    fn reload_profiles(&mut self) {
+        let source = self.profiles_source.trim().to_owned();
+        if source.is_empty() {
+            self.source_error = Some("profiles source is empty".to_owned());
+            self.push_log("profiles source is empty");
             return;
         }
-        if let Err(err) = self.controller.start_profile(PathBuf::from(path)) {
-            self.push_log(&format!("failed to start profile: {err:#}"));
+        match profile::load_set(Path::new(&source)) {
+            Ok(references) => {
+                let count = references.len();
+                self.controller.set_profiles(
+                    references
+                        .into_iter()
+                        .map(|reference| ProfileEntry {
+                            name: reference.name,
+                            path: reference.path,
+                        })
+                        .collect(),
+                );
+                self.source_error = None;
+                self.push_log(&format!("loaded {count} profile(s) from {source}"));
+            }
+            Err(err) => {
+                let message = format!("{err:#}");
+                self.source_error = Some(message.clone());
+                self.push_log(&format!("failed to load profiles: {message}"));
+            }
         }
     }
 
@@ -245,7 +387,7 @@ impl DesktopApp {
             return;
         }
         self.quitting = true;
-        self.controller.stop_profile();
+        self.controller.stop_all();
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
@@ -260,8 +402,15 @@ impl DesktopApp {
         }
 
         while let Some(event) = self.controller.try_recv_event() {
-            if let AppEvent::Log(line) = event {
-                self.push_log(&line);
+            match event {
+                AppEvent::Log { profile, line } => {
+                    if let Some(name) = profile {
+                        self.push_log(&format!("[{name}] {line}"));
+                    } else {
+                        self.push_log(&line);
+                    }
+                }
+                AppEvent::StateChanged => {}
             }
         }
 
@@ -273,14 +422,40 @@ impl DesktopApp {
         }
         for action in actions {
             match action {
-                TrayAction::Menu(event) => match event.id.as_ref() {
-                    "show" => self.show_window(ctx),
-                    "start" => self.start_profile(),
-                    "stop" => self.controller.stop_profile(),
-                    "autostart" => self.toggle_autostart(),
-                    "quit" => self.quit(ctx),
-                    _ => {}
-                },
+                TrayAction::Menu(event) => {
+                    let id = event.id.as_ref().to_owned();
+                    match id.as_str() {
+                        "show" => self.show_window(ctx),
+                        "start-all" => {
+                            let profiles = self.controller.state_snapshot().profiles;
+                            for profile in profiles {
+                                if !profile.state.is_active() {
+                                    self.start_profile(&profile.path);
+                                }
+                            }
+                        }
+                        "stop-all" => self.controller.stop_all(),
+                        "autostart" => self.toggle_autostart(),
+                        "quit" => self.quit(ctx),
+                        _ => {
+                            if let Some(path) = id.strip_prefix(PROFILE_MENU_PREFIX) {
+                                let path = PathBuf::from(path);
+                                let active = self
+                                    .controller
+                                    .state_snapshot()
+                                    .profiles
+                                    .iter()
+                                    .find(|profile| profile.path == path)
+                                    .is_some_and(|profile| profile.state.is_active());
+                                if active {
+                                    self.stop_profile(&path);
+                                } else {
+                                    self.start_profile(&path);
+                                }
+                            }
+                        }
+                    }
+                }
                 TrayAction::Tray(event) => {
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
@@ -302,18 +477,17 @@ impl DesktopApp {
         }
 
         let state = self.controller.state_snapshot();
-        if self.last_tray_state != Some(state.state) {
-            if let Some(tray) = &self.tray {
-                tray.update(&state);
-            }
-            self.last_tray_state = Some(state.state);
+        if let Some(tray) = &mut self.tray
+            && let Err(err) = tray.sync(&state)
+        {
+            tracing::warn!(error = %err, "failed to update tray menu");
         }
 
         ctx.request_repaint_after(Duration::from_millis(200));
     }
 
     fn toggle_autostart(&mut self) {
-        let Some(tray) = &self.tray else {
+        let Some(tray) = &mut self.tray else {
             return;
         };
         let requested = tray.autostart.is_checked();
@@ -329,6 +503,7 @@ impl DesktopApp {
             tray.autostart.set_checked(!requested);
             self.push_log(&format!("{err:#}"));
         } else {
+            tray.autostart_checked = requested;
             self.push_log(if requested {
                 "enabled start at login"
             } else {
@@ -339,13 +514,21 @@ impl DesktopApp {
 
     fn render(&mut self, ui: &mut egui::Ui) {
         let state = self.controller.state_snapshot();
+        let running = state
+            .profiles
+            .iter()
+            .filter(|profile| profile.state.is_active())
+            .count();
         let mut quit_clicked = false;
 
         egui::Panel::top("header").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("omni-tunnel");
                 ui.separator();
-                ui.label(format!("Status: {}", state.state.label()));
+                ui.label(format!(
+                    "Profiles: {running}/{} running",
+                    state.profiles.len()
+                ));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Quit").clicked() {
                         quit_clicked = true;
@@ -386,78 +569,117 @@ impl DesktopApp {
             self.logs.clear();
         }
 
-        let mut start_clicked = false;
-        let mut stop_clicked = false;
+        let mut reload_clicked = false;
+        let mut actions: Vec<(PathBuf, bool)> = Vec::new();
+        let mut profiles_source = self.profiles_source.clone();
+        let source_error = self.source_error.clone();
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Profile:");
+                ui.label("Profiles:");
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.config_path)
+                    egui::TextEdit::singleline(&mut profiles_source)
                         .desired_width(ui.available_width() - 120.0),
                 );
-            });
-            ui.horizontal(|ui| {
-                let running = !matches!(state.state, RunState::Stopped);
-                if ui
-                    .add_enabled(!running, egui::Button::new("Start"))
-                    .clicked()
-                {
-                    start_clicked = true;
-                }
-                if ui.add_enabled(running, egui::Button::new("Stop")).clicked() {
-                    stop_clicked = true;
-                }
-                if ui.button("Reload config").clicked() {
-                    self.start_profile();
+                if ui.button("Reload").clicked() {
+                    reload_clicked = true;
                 }
             });
-
-            if let Some(error) = &state.last_error {
+            if let Some(error) = &source_error {
                 ui.colored_label(egui::Color32::LIGHT_RED, error);
             }
-
             ui.separator();
-            if let (Some(user), Some(host), Some(port)) = (&state.user, &state.host, state.port) {
-                ui.label(format!("Target: {user}@{host}:{port}"));
-            } else {
-                ui.label("Target: not loaded");
+            if state.profiles.is_empty() {
+                ui.label("No profiles loaded.");
             }
-
-            ui.add_space(8.0);
-            ui.strong("Tasks");
-            if state.tasks.is_empty() {
-                ui.label("No profile loaded.");
-            } else {
-                egui::Grid::new("tasks")
-                    .num_columns(4)
-                    .striped(true)
-                    .show(ui, |ui| {
-                        ui.strong("Task");
-                        ui.strong("Kind");
-                        ui.strong("State");
-                        ui.strong("Detail");
-                        ui.end_row();
-                        for task in &state.tasks {
-                            ui.label(&task.label);
-                            ui.label(&task.kind);
-                            ui.label(if task.running { "running" } else { "stopped" });
-                            let detail = task
-                                .last_error
-                                .clone()
-                                .or_else(|| task.last_code.map(|code| format!("exit {code}")))
-                                .unwrap_or_default();
-                            ui.label(detail);
-                            ui.end_row();
-                        }
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for (index, profile) in state.profiles.iter().enumerate() {
+                    ui.push_id(index, |ui| {
+                        ui.group(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.strong(&profile.name);
+                                ui.label(profile.state.label());
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .add_enabled(
+                                                profile.state.is_active(),
+                                                egui::Button::new("Stop"),
+                                            )
+                                            .clicked()
+                                        {
+                                            actions.push((profile.path.clone(), false));
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                !profile.state.is_active(),
+                                                egui::Button::new("Start"),
+                                            )
+                                            .clicked()
+                                        {
+                                            actions.push((profile.path.clone(), true));
+                                        }
+                                    },
+                                );
+                            });
+                            if let (Some(user), Some(host), Some(port)) =
+                                (&profile.user, &profile.host, profile.port)
+                            {
+                                ui.label(format!("Target: {user}@{host}:{port}"));
+                            } else {
+                                ui.label(format!("Path: {}", profile.path.display()));
+                            }
+                            if let Some(error) = &profile.last_error {
+                                ui.colored_label(egui::Color32::LIGHT_RED, error);
+                            }
+                            if !profile.tasks.is_empty() {
+                                ui.add_space(4.0);
+                                egui::Grid::new((index, "tasks"))
+                                    .num_columns(4)
+                                    .striped(true)
+                                    .show(ui, |ui| {
+                                        ui.strong("Task");
+                                        ui.strong("Kind");
+                                        ui.strong("State");
+                                        ui.strong("Detail");
+                                        ui.end_row();
+                                        for task in &profile.tasks {
+                                            ui.label(&task.label);
+                                            ui.label(&task.kind);
+                                            ui.label(if task.running {
+                                                "running"
+                                            } else {
+                                                "stopped"
+                                            });
+                                            let detail = task
+                                                .last_error
+                                                .clone()
+                                                .or_else(|| {
+                                                    task.last_code
+                                                        .map(|code| format!("exit {code}"))
+                                                })
+                                                .unwrap_or_default();
+                                            ui.label(detail);
+                                            ui.end_row();
+                                        }
+                                    });
+                            }
+                        });
                     });
-            }
+                }
+            });
         });
 
-        if start_clicked {
-            self.start_profile();
+        self.profiles_source = profiles_source;
+        if reload_clicked {
+            self.reload_profiles();
         }
-        if stop_clicked {
-            self.controller.stop_profile();
+        for (path, start) in actions {
+            if start {
+                self.start_profile(&path);
+            } else {
+                self.stop_profile(&path);
+            }
         }
         ui.ctx().request_repaint_after(Duration::from_millis(200));
     }

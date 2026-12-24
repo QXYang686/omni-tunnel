@@ -84,6 +84,9 @@ append_common_docs() {
     if [ -f config.example.toml ]; then
         cp config.example.toml "$directory/config.example.toml"
     fi
+    if [ -f profiles.example.toml ]; then
+        cp profiles.example.toml "$directory/profiles.example.toml"
+    fi
 }
 
 package_cli() {
