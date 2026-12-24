@@ -410,16 +410,27 @@ enum Page {
 }
 
 fn apply_theme(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = egui::Color32::from_rgb(13, 17, 23);
-    visuals.window_fill = egui::Color32::from_rgb(15, 22, 32);
-    visuals.faint_bg_color = egui::Color32::from_rgb(22, 31, 40);
-    visuals.extreme_bg_color = egui::Color32::from_rgb(10, 15, 20);
-    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(24, 35, 46);
-    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(31, 45, 58);
-    visuals.widgets.active.bg_fill = egui::Color32::from_rgb(42, 154, 162);
-    visuals.selection.bg_fill = egui::Color32::from_rgb(42, 154, 162);
-    ctx.set_visuals(visuals);
+    let mut dark = egui::Visuals::dark();
+    dark.panel_fill = egui::Color32::from_rgb(13, 17, 23);
+    dark.window_fill = egui::Color32::from_rgb(15, 22, 32);
+    dark.faint_bg_color = egui::Color32::from_rgb(22, 31, 40);
+    dark.extreme_bg_color = egui::Color32::from_rgb(10, 15, 20);
+    dark.widgets.inactive.bg_fill = egui::Color32::from_rgb(24, 35, 46);
+    dark.widgets.hovered.bg_fill = egui::Color32::from_rgb(31, 45, 58);
+    dark.widgets.active.bg_fill = egui::Color32::from_rgb(42, 154, 162);
+    dark.selection.bg_fill = egui::Color32::from_rgb(42, 154, 162);
+    ctx.set_visuals_of(egui::Theme::Dark, dark);
+
+    let mut light = egui::Visuals::light();
+    light.panel_fill = egui::Color32::from_rgb(246, 248, 250);
+    light.window_fill = egui::Color32::from_rgb(255, 255, 255);
+    light.faint_bg_color = egui::Color32::from_rgb(234, 238, 242);
+    light.extreme_bg_color = egui::Color32::WHITE;
+    light.widgets.inactive.bg_fill = egui::Color32::from_rgb(255, 255, 255);
+    light.widgets.hovered.bg_fill = egui::Color32::from_rgb(234, 238, 242);
+    light.widgets.active.bg_fill = egui::Color32::from_rgb(216, 240, 242);
+    light.selection.bg_fill = egui::Color32::from_rgb(27, 127, 136);
+    ctx.set_visuals_of(egui::Theme::Light, light);
 }
 
 impl DesktopApp {

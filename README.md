@@ -118,8 +118,8 @@ dotted, `web` dash-dot), while line colors distinguish individual connections.
 Shared jump hosts are drawn once.
 
 Profile source configuration, the profile list, and logs live on the
-`Profiles source` page, alongside the file picker buttons. The interface uses
-a dark theme matching the diagram.
+`Profiles source` page, alongside the file picker buttons. The interface and
+the topology view follow the system light/dark theme.
 
 The window lists every discovered profile and can start and stop each profile
 individually. In the tray menu, each profile has its own check item: it is

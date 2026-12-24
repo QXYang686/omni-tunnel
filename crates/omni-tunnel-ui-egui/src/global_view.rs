@@ -11,32 +11,102 @@ use eframe::egui::{
 };
 use omni_tunnel_app::{AppState, EndpointSide, FlowInfo, FlowProtocol, HostInfo, ProfileState};
 
-const PALETTE: [Color32; 10] = [
-    Color32::from_rgb(88, 166, 255),
-    Color32::from_rgb(240, 136, 62),
-    Color32::from_rgb(188, 140, 255),
-    Color32::from_rgb(63, 185, 80),
-    Color32::from_rgb(247, 120, 186),
-    Color32::from_rgb(210, 153, 34),
-    Color32::from_rgb(57, 197, 207),
-    Color32::from_rgb(255, 123, 114),
-    Color32::from_rgb(163, 113, 247),
-    Color32::from_rgb(126, 231, 135),
-];
+#[derive(Clone, Copy)]
+struct Palette {
+    bg: Color32,
+    panel_border: Color32,
+    card: Color32,
+    card_border: Color32,
+    text: Color32,
+    sub: Color32,
+    muted: Color32,
+    teal: Color32,
+    ring: Color32,
+    pill_fill: Color32,
+    pill_border: Color32,
+    egress_fill: Color32,
+    egress_border: Color32,
+    target_dot: Color32,
+    jump_badge: Color32,
+    legend_neutral: Color32,
+    flows: [Color32; 10],
+}
 
-const BG: Color32 = Color32::from_rgb(13, 17, 23);
-const PANEL_BORDER: Color32 = Color32::from_rgb(31, 42, 53);
-const CARD: Color32 = Color32::from_rgb(17, 26, 35);
-const CARD_BORDER: Color32 = Color32::from_rgb(34, 48, 61);
-const TEXT: Color32 = Color32::from_rgb(230, 237, 243);
-const SUB: Color32 = Color32::from_rgb(139, 152, 165);
-const MUTED: Color32 = Color32::from_rgb(125, 137, 150);
-const TEAL: Color32 = Color32::from_rgb(42, 154, 162);
-const RING: Color32 = Color32::from_rgb(143, 227, 232);
-const PILL_FILL: Color32 = Color32::from_rgb(16, 25, 34);
-const PILL_BORDER: Color32 = Color32::from_rgb(43, 57, 72);
-const EGRESS_FILL: Color32 = Color32::from_rgb(27, 31, 36);
-const EGRESS_BORDER: Color32 = Color32::from_rgb(58, 69, 80);
+impl Palette {
+    fn dark() -> Self {
+        Self {
+            bg: Color32::from_rgb(13, 17, 23),
+            panel_border: Color32::from_rgb(31, 42, 53),
+            card: Color32::from_rgb(17, 26, 35),
+            card_border: Color32::from_rgb(34, 48, 61),
+            text: Color32::from_rgb(230, 237, 243),
+            sub: Color32::from_rgb(139, 152, 165),
+            muted: Color32::from_rgb(125, 137, 150),
+            teal: Color32::from_rgb(42, 154, 162),
+            ring: Color32::from_rgb(143, 227, 232),
+            pill_fill: Color32::from_rgb(16, 25, 34),
+            pill_border: Color32::from_rgb(43, 57, 72),
+            egress_fill: Color32::from_rgb(27, 31, 36),
+            egress_border: Color32::from_rgb(58, 69, 80),
+            target_dot: Color32::from_rgb(247, 120, 186),
+            jump_badge: Color32::from_rgb(23, 52, 58),
+            legend_neutral: Color32::from_rgb(201, 209, 217),
+            flows: [
+                Color32::from_rgb(88, 166, 255),
+                Color32::from_rgb(240, 136, 62),
+                Color32::from_rgb(188, 140, 255),
+                Color32::from_rgb(63, 185, 80),
+                Color32::from_rgb(247, 120, 186),
+                Color32::from_rgb(210, 153, 34),
+                Color32::from_rgb(57, 197, 207),
+                Color32::from_rgb(255, 123, 114),
+                Color32::from_rgb(163, 113, 247),
+                Color32::from_rgb(126, 231, 135),
+            ],
+        }
+    }
+
+    fn light() -> Self {
+        Self {
+            bg: Color32::from_rgb(255, 255, 255),
+            panel_border: Color32::from_rgb(208, 215, 222),
+            card: Color32::from_rgb(246, 248, 250),
+            card_border: Color32::from_rgb(208, 215, 222),
+            text: Color32::from_rgb(31, 35, 40),
+            sub: Color32::from_rgb(87, 96, 106),
+            muted: Color32::from_rgb(110, 119, 129),
+            teal: Color32::from_rgb(27, 127, 136),
+            ring: Color32::from_rgb(27, 127, 136),
+            pill_fill: Color32::from_rgb(255, 255, 255),
+            pill_border: Color32::from_rgb(208, 215, 222),
+            egress_fill: Color32::from_rgb(246, 248, 250),
+            egress_border: Color32::from_rgb(175, 184, 193),
+            target_dot: Color32::from_rgb(191, 57, 137),
+            jump_badge: Color32::from_rgb(216, 240, 242),
+            legend_neutral: Color32::from_rgb(87, 96, 106),
+            flows: [
+                Color32::from_rgb(9, 105, 218),
+                Color32::from_rgb(188, 76, 0),
+                Color32::from_rgb(130, 80, 223),
+                Color32::from_rgb(26, 127, 55),
+                Color32::from_rgb(191, 57, 137),
+                Color32::from_rgb(154, 103, 0),
+                Color32::from_rgb(8, 145, 178),
+                Color32::from_rgb(207, 34, 46),
+                Color32::from_rgb(102, 57, 186),
+                Color32::from_rgb(45, 164, 78),
+            ],
+        }
+    }
+
+    fn for_current_theme(ui: &egui::Ui) -> Self {
+        if ui.visuals().dark_mode {
+            Self::dark()
+        } else {
+            Self::light()
+        }
+    }
+}
 
 const HEADER_H: f32 = 42.0;
 const CARD_PAD: f32 = 12.0;
@@ -101,6 +171,7 @@ pub(crate) fn summary(state: &AppState) -> (usize, usize) {
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, state: &AppState) {
+    let theme = Palette::for_current_theme(ui);
     let flows = gather_flows(state);
     if flows.is_empty() {
         ui.centered_and_justified(|ui| {
@@ -260,11 +331,11 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &AppState) {
             let rect = response.rect;
             let origin = rect.min;
 
-            painter.rect_filled(rect, CornerRadius::same(12), BG);
+            painter.rect_filled(rect, CornerRadius::same(12), theme.bg);
             painter.rect_stroke(
                 rect,
                 CornerRadius::same(12),
-                Stroke::new(1.0, PANEL_BORDER),
+                Stroke::new(1.0, theme.panel_border),
                 StrokeKind::Inside,
             );
 
@@ -291,7 +362,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &AppState) {
                 Align2::LEFT_CENTER,
                 "LOCAL HOST",
                 FontId::proportional(10.0),
-                MUTED,
+                theme.muted,
             );
             draw_text(
                 &painter,
@@ -299,7 +370,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &AppState) {
                 Align2::LEFT_CENTER,
                 "JUMP HOSTS",
                 FontId::proportional(10.0),
-                MUTED,
+                theme.muted,
             );
             draw_text(
                 &painter,
@@ -307,7 +378,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &AppState) {
                 Align2::LEFT_CENTER,
                 "TARGET HOSTS",
                 FontId::proportional(10.0),
-                MUTED,
+                theme.muted,
             );
 
             let mut anchors: HashMap<String, Pos2> = HashMap::new();
@@ -394,9 +465,9 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &AppState) {
                 .collect();
 
             // Draw card backgrounds.
-            draw_card(&painter, local.rect);
+            draw_card(&painter, local.rect, &theme);
             for target in &target_layouts {
-                draw_card(&painter, target.rect);
+                draw_card(&painter, target.rect, &theme);
             }
 
             // Build and draw flow paths.
@@ -425,22 +496,18 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &AppState) {
                 }
                 points.push(end);
                 let sampled = route_points(&points);
-                let color = PALETTE[index % PALETTE.len()];
+                let color = theme.flows[index % theme.flows.len()];
                 draw_flow(&painter, &sampled, color, flow.protocol);
             }
 
             // Jump host rings and number badges.
             for jump in &jump_layouts {
-                painter.circle_stroke(jump.pos, 14.0, Stroke::new(2.2, RING));
-                painter.circle_filled(
-                    pos2(jump.pos.x, jump.pos.y - 25.0),
-                    9.0,
-                    Color32::from_rgb(23, 52, 58),
-                );
+                painter.circle_stroke(jump.pos, 14.0, Stroke::new(2.2, theme.ring));
+                painter.circle_filled(pos2(jump.pos.x, jump.pos.y - 25.0), 9.0, theme.jump_badge);
                 painter.circle_stroke(
                     pos2(jump.pos.x, jump.pos.y - 25.0),
                     9.0,
-                    Stroke::new(1.0, TEAL),
+                    Stroke::new(1.0, theme.teal),
                 );
                 draw_text(
                     &painter,
@@ -448,7 +515,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &AppState) {
                     Align2::CENTER_CENTER,
                     (jump.index + 1).to_string(),
                     FontId::proportional(8.5),
-                    TEXT,
+                    theme.text,
                 );
             }
             // Jump host legend.
@@ -458,26 +525,26 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &AppState) {
                     pos2(middle_left, y - 11.0),
                     vec2((middle_right - middle_left).max(180.0), 22.0),
                 );
-                painter.rect_filled(chip, CornerRadius::same(11), PILL_FILL);
+                painter.rect_filled(chip, CornerRadius::same(11), theme.pill_fill);
                 painter.rect_stroke(
                     chip,
                     CornerRadius::same(11),
-                    Stroke::new(1.0, PILL_BORDER),
+                    Stroke::new(1.0, theme.pill_border),
                     StrokeKind::Inside,
                 );
-                painter.circle_filled(
+                painter.circle_filled(pos2(middle_left + 14.0, y), 8.0, theme.jump_badge);
+                painter.circle_stroke(
                     pos2(middle_left + 14.0, y),
                     8.0,
-                    Color32::from_rgb(23, 52, 58),
+                    Stroke::new(1.0, theme.teal),
                 );
-                painter.circle_stroke(pos2(middle_left + 14.0, y), 8.0, Stroke::new(1.0, TEAL));
                 draw_text(
                     &painter,
                     pos2(middle_left + 14.0, y),
                     Align2::CENTER_CENTER,
                     (jump.index + 1).to_string(),
                     FontId::proportional(8.5),
-                    TEXT,
+                    theme.text,
                 );
                 draw_text(
                     &painter,
@@ -485,16 +552,16 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &AppState) {
                     Align2::LEFT_CENTER,
                     &jump.host.label(),
                     FontId::monospace(9.5),
-                    SUB,
+                    theme.sub,
                 );
             }
 
-            draw_card_contents(&painter, &local, true);
+            draw_card_contents(&painter, &local, true, &theme);
             for target in &target_layouts {
-                draw_card_contents(&painter, target, false);
+                draw_card_contents(&painter, target, false, &theme);
             }
 
-            draw_legend(&painter, origin, canvas_w, canvas_h);
+            draw_legend(&painter, origin, canvas_w, canvas_h, &theme);
         });
 }
 
@@ -664,21 +731,26 @@ fn layout_card(
     }
 }
 
-fn draw_card(painter: &egui::Painter, rect: Rect) {
-    painter.rect_filled(rect, CornerRadius::same(12), CARD);
+fn draw_card(painter: &egui::Painter, rect: Rect, theme: &Palette) {
+    painter.rect_filled(rect, CornerRadius::same(12), theme.card);
     painter.rect_stroke(
         rect,
         CornerRadius::same(12),
-        Stroke::new(1.0, CARD_BORDER),
+        Stroke::new(1.0, theme.card_border),
         StrokeKind::Inside,
     );
 }
 
-fn draw_card_contents(painter: &egui::Painter, card: &CardLayout, left_side: bool) {
+fn draw_card_contents(
+    painter: &egui::Painter,
+    card: &CardLayout,
+    left_side: bool,
+    theme: &Palette,
+) {
     let dot = if left_side {
-        TEAL
+        theme.teal
     } else {
-        Color32::from_rgb(247, 120, 186)
+        theme.target_dot
     };
     painter.circle_filled(
         pos2(card.rect.left() + 16.0, card.rect.top() + 22.0),
@@ -691,7 +763,7 @@ fn draw_card_contents(painter: &egui::Painter, card: &CardLayout, left_side: boo
         Align2::LEFT_CENTER,
         &card.title,
         FontId::proportional(13.5),
-        TEXT,
+        theme.text,
     );
     for section in &card.sections {
         draw_text(
@@ -700,22 +772,27 @@ fn draw_card_contents(painter: &egui::Painter, card: &CardLayout, left_side: boo
             Align2::LEFT_CENTER,
             section.title,
             FontId::proportional(9.0),
-            MUTED,
+            theme.muted,
         );
         for endpoint in &section.endpoints {
-            draw_endpoint(painter, &endpoint.endpoint, endpoint.rect);
+            draw_endpoint(painter, &endpoint.endpoint, endpoint.rect, theme);
         }
     }
     for endpoint in &card.outside {
-        draw_endpoint(painter, &endpoint.endpoint, endpoint.rect);
+        draw_endpoint(painter, &endpoint.endpoint, endpoint.rect, theme);
     }
 }
 
-fn draw_endpoint(painter: &egui::Painter, endpoint: &EndpointItem, rect: Rect) {
+fn draw_endpoint(painter: &egui::Painter, endpoint: &EndpointItem, rect: Rect, theme: &Palette) {
     let (fill, border, text_color, dot_color) = if endpoint.egress {
-        (EGRESS_FILL, EGRESS_BORDER, SUB, MUTED)
+        (
+            theme.egress_fill,
+            theme.egress_border,
+            theme.sub,
+            theme.muted,
+        )
     } else {
-        (PILL_FILL, PILL_BORDER, TEXT, MUTED)
+        (theme.pill_fill, theme.pill_border, theme.text, theme.muted)
     };
     painter.rect_filled(rect, CornerRadius::same(7), fill);
     painter.rect_stroke(
@@ -845,14 +922,20 @@ fn draw_arrow(painter: &egui::Painter, from: Pos2, tip: Pos2, color: Color32) {
     ));
 }
 
-fn draw_legend(painter: &egui::Painter, origin: Pos2, canvas_w: f32, canvas_h: f32) {
+fn draw_legend(
+    painter: &egui::Painter,
+    origin: Pos2,
+    canvas_w: f32,
+    canvas_h: f32,
+    theme: &Palette,
+) {
     let top = origin.y + canvas_h - LEGEND_H;
     painter.line_segment(
         [
             pos2(origin.x + 16.0, top),
             pos2(origin.x + canvas_w - 16.0, top),
         ],
-        Stroke::new(1.0, PANEL_BORDER),
+        Stroke::new(1.0, theme.panel_border),
     );
     draw_text(
         painter,
@@ -860,10 +943,10 @@ fn draw_legend(painter: &egui::Painter, origin: Pos2, canvas_w: f32, canvas_h: f
         Align2::LEFT_CENTER,
         "LEGEND",
         FontId::proportional(9.5),
-        MUTED,
+        theme.muted,
     );
     let row_y = top + 38.0;
-    let neutral = Color32::from_rgb(201, 209, 217);
+    let neutral = theme.legend_neutral;
     let mut x = origin.x + 24.0;
     for (protocol, label) in [
         (FlowProtocol::Tcp, "tcp"),
@@ -879,26 +962,26 @@ fn draw_legend(painter: &egui::Painter, origin: Pos2, canvas_w: f32, canvas_h: f
             Align2::LEFT_CENTER,
             label,
             FontId::proportional(10.0),
-            SUB,
+            theme.sub,
         );
         x += 96.0;
     }
-    painter.circle_stroke(pos2(x + 8.0, row_y), 6.0, Stroke::new(2.0, RING));
+    painter.circle_stroke(pos2(x + 8.0, row_y), 6.0, Stroke::new(2.0, theme.ring));
     draw_text(
         painter,
         pos2(x + 22.0, row_y),
         Align2::LEFT_CENTER,
         "jump host",
         FontId::proportional(10.0),
-        SUB,
+        theme.sub,
     );
     x += 100.0;
     let egress_rect = Rect::from_min_size(pos2(x, row_y - 12.0), vec2(54.0, 24.0));
-    painter.rect_filled(egress_rect, CornerRadius::same(7), EGRESS_FILL);
+    painter.rect_filled(egress_rect, CornerRadius::same(7), theme.egress_fill);
     painter.rect_stroke(
         egress_rect,
         CornerRadius::same(7),
-        Stroke::new(1.0, EGRESS_BORDER),
+        Stroke::new(1.0, theme.egress_border),
         StrokeKind::Inside,
     );
     draw_text(
@@ -907,10 +990,10 @@ fn draw_legend(painter: &egui::Painter, origin: Pos2, canvas_w: f32, canvas_h: f
         Align2::CENTER_CENTER,
         "egress",
         FontId::proportional(10.0),
-        SUB,
+        theme.sub,
     );
     x += 72.0;
-    for color in PALETTE {
+    for color in theme.flows {
         painter.circle_filled(pos2(x, row_y), 4.5, color);
         x += 18.0;
     }
@@ -920,7 +1003,7 @@ fn draw_legend(painter: &egui::Painter, origin: Pos2, canvas_w: f32, canvas_h: f
         Align2::LEFT_CENTER,
         "color = connection",
         FontId::proportional(10.0),
-        SUB,
+        theme.sub,
     );
 }
 
