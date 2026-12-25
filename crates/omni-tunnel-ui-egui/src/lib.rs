@@ -451,6 +451,73 @@ fn apply_theme(ctx: &egui::Context) {
     ctx.set_visuals_of(egui::Theme::Light, light);
 }
 
+fn cjk_font_candidates() -> Vec<PathBuf> {
+    #[allow(unused_mut)]
+    let mut candidates = Vec::new();
+
+    #[cfg(target_os = "windows")]
+    {
+        let windows = std::env::var_os("WINDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let fonts = windows.join("Fonts");
+        candidates.extend(
+            ["msyh.ttc", "msyh.ttf", "simhei.ttf", "simsun.ttc"]
+                .into_iter()
+                .map(|name| fonts.join(name)),
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        candidates.extend(
+            [
+                "/System/Library/Fonts/PingFang.ttc",
+                "/System/Library/Fonts/STHeiti Light.ttc",
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            ]
+            .into_iter()
+            .map(PathBuf::from),
+        );
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        candidates.extend(
+            [
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
+            ]
+            .into_iter()
+            .map(PathBuf::from),
+        );
+    }
+
+    candidates
+}
+
+fn install_cjk_font(ctx: &egui::Context) {
+    for path in cjk_font_candidates() {
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let mut fonts = egui::FontDefinitions::default();
+        let name = "cjk-fallback".to_owned();
+        fonts
+            .font_data
+            .insert(name.clone(), Arc::new(egui::FontData::from_owned(bytes)));
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts.families.entry(family).or_default().push(name.clone());
+        }
+        ctx.set_fonts(fonts);
+        tracing::info!(font = %path.display(), "installed CJK fallback font");
+        return;
+    }
+    tracing::warn!("no CJK fallback font found; non-Latin text may not render");
+}
+
 fn tab_button(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
     let dark = ui.visuals().dark_mode;
     let (fill, stroke, text) = if selected {
@@ -579,6 +646,7 @@ impl DesktopApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Result<Self> {
         apply_theme(&cc.egui_ctx);
         let controller = AppController::new()?;
+        install_cjk_font(&cc.egui_ctx);
         let settings = load_settings();
         let profiles_source = initial_profiles_source(&settings);
         let mut saved_profiles = settings.profiles.clone();

@@ -133,6 +133,9 @@ which renders structured tracing events with time, level, target, span, and
 field context. The page supports level and text filtering, copying the
 filtered output, tailing, and changing the tracing capture level at runtime.
 The interface and the topology view follow the system light/dark theme.
+On Windows the GUI loads a system CJK fallback font (Microsoft YaHei or
+another installed CJK font) so localized system error messages render
+correctly.
 
 The window lists every discovered profile and can start and stop each profile
 individually. In the tray menu, each profile has its own check item: it is
