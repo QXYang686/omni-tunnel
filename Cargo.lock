@@ -3312,15 +3312,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "omni-tunnel-gui"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "omni-tunnel-ui-egui",
- "single-instance",
-]
-
-[[package]]
 name = "omni-tunnel-ui-egui"
 version = "0.1.0"
 dependencies = [
@@ -3332,6 +3323,7 @@ dependencies = [
  "omni-tunnel-app",
  "rfd",
  "serde",
+ "single-instance",
  "toml",
  "tracing",
  "tray-icon",

@@ -75,7 +75,7 @@ The workspace contains a native, WebView-free desktop application built with
 `egui`/`eframe` and the system tray:
 
 ```sh
-cargo run -p omni-tunnel-gui
+cargo run -p omni-tunnel-ui-egui --bin omni-tunnel-gui
 ```
 
 The application uses the single-profile format described in
@@ -153,9 +153,8 @@ be replaced independently:
 
 - `omni-tunnel-core`: SSH, forwarding, profile runtime, reconnect, SFTP
 - `omni-tunnel-app`: headless state/controller, profile source resolution, and events
-- `omni-tunnel-ui-egui`: the egui/eframe view and tray integration
+- `omni-tunnel-ui-egui`: the egui/eframe view, tray integration, and the `omni-tunnel-gui` binary
 - `omni-tunnel-cli`: the `omni-tunnel` command-line binary
-- `omni-tunnel-gui`: the desktop binary entry point
 
 ## Packaging
 

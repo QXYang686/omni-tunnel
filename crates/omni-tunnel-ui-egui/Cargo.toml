@@ -4,12 +4,17 @@ version.workspace = true
 edition.workspace = true
 description = "egui desktop view for omni-tunnel"
 
+[[bin]]
+name = "omni-tunnel-gui"
+path = "src/main.rs"
+
 [dependencies]
 anyhow.workspace = true
 auto-launch = "0.6.1"
 eframe = "0.38.1"
 omni-tunnel-app = { path = "../omni-tunnel-app" }
 rfd = "0.18.0"
+single-instance = "0.3.3"
 serde.workspace = true
 toml.workspace = true
 tracing.workspace = true
