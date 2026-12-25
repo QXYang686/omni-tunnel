@@ -6,11 +6,11 @@
 
 pub mod commands;
 pub mod connect;
-pub mod helper;
+pub(crate) mod helper;
 pub(crate) mod net;
 pub mod proxy;
 pub mod runtime;
-pub mod session;
+pub(crate) mod session;
 pub mod sftp;
 pub mod spec;
 pub mod ssh;

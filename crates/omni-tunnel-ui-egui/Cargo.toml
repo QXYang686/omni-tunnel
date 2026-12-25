@@ -9,7 +9,6 @@ anyhow.workspace = true
 auto-launch = "0.6.1"
 eframe = "0.38.1"
 omni-tunnel-app = { path = "../omni-tunnel-app" }
-omni-tunnel-core = { path = "../omni-tunnel-core" }
 rfd = "0.18.0"
 serde.workspace = true
 toml.workspace = true

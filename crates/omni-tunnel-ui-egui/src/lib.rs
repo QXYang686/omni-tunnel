@@ -6,141 +6,28 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use auto_launch::{AutoLaunch, AutoLaunchBuilder};
 use eframe::egui;
-use omni_tunnel_app::{
-    AppController, AppEvent, AppState, LogLevel, LogRecord, ProfileEntry, ProfileState,
-};
-use omni_tunnel_core::commands::profile;
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use omni_tunnel_app::{AppController, AppEvent, LogLevel, LogRecord};
+use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
 mod global_view;
+mod log_view;
+mod settings;
+mod tray;
+
+use log_view::{format_log_record, log_matches, render_log_row};
+use settings::{
+    GuiSettings, initial_profiles_source, load_settings, pick_profile_directory, pick_profile_file,
+    save_settings,
+};
+use tray::{Tray, TrayAction, autostart, install_tray_handlers, started_hidden};
 
 const MAX_LOG_RECORDS: usize = 5000;
 const PROFILE_MENU_PREFIX: &str = "profile:";
-
-#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
-struct GuiSettings {
-    profiles: Option<PathBuf>,
-    #[serde(default)]
-    enabled_profiles: Vec<PathBuf>,
-}
-
-fn settings_file() -> Option<PathBuf> {
-    #[cfg(target_os = "windows")]
-    {
-        std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .map(|base| base.join("omni-tunnel").join("gui.toml"))
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-        Some(base.join("omni-tunnel").join("gui.toml"))
-    }
-}
-
-fn load_settings() -> GuiSettings {
-    let Some(path) = settings_file() else {
-        return GuiSettings::default();
-    };
-    match std::fs::read_to_string(&path) {
-        Ok(contents) => toml::from_str(&contents).unwrap_or_else(|err| {
-            tracing::warn!(
-                error = %err,
-                path = %path.display(),
-                "failed to parse GUI settings; using defaults"
-            );
-            GuiSettings::default()
-        }),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => GuiSettings::default(),
-        Err(err) => {
-            tracing::warn!(
-                error = %err,
-                path = %path.display(),
-                "failed to read GUI settings; using defaults"
-            );
-            GuiSettings::default()
-        }
-    }
-}
-
-fn save_settings(settings: &GuiSettings) -> Result<()> {
-    let path = settings_file().context("could not determine the GUI settings path")?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
-    let contents = toml::to_string(settings).context("failed to serialize GUI settings")?;
-    std::fs::write(&path, contents)
-        .with_context(|| format!("failed to write {}", path.display()))?;
-    Ok(())
-}
-
-fn initial_profiles_source(settings: &GuiSettings) -> String {
-    std::env::var("OMNI_TUNNEL_CONFIG")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            settings
-                .profiles
-                .as_ref()
-                .map(|path| path.to_string_lossy().into_owned())
-                .filter(|value| !value.trim().is_empty())
-        })
-        .unwrap_or_else(|| "config.toml".to_owned())
-}
-
-fn expand_home(path: PathBuf) -> PathBuf {
-    if let Ok(rest) = path.strip_prefix("~")
-        && let Some(home) = std::env::var_os("HOME")
-    {
-        return PathBuf::from(home).join(rest);
-    }
-    path
-}
-
-fn current_picker_directory(source: &str) -> Option<PathBuf> {
-    let source = source.trim();
-    if source.is_empty() {
-        return None;
-    }
-    let path = expand_home(PathBuf::from(source));
-    if path.is_dir() {
-        return Some(path);
-    }
-    let parent = path.parent()?;
-    if parent.as_os_str().is_empty() || !parent.is_dir() {
-        return None;
-    }
-    Some(parent.to_path_buf())
-}
-
-fn pick_profile_file(source: &str) -> Option<PathBuf> {
-    let mut dialog = rfd::FileDialog::new()
-        .set_title("Select profile config or manifest")
-        .add_filter("TOML", &["toml"]);
-    if let Some(directory) = current_picker_directory(source) {
-        dialog = dialog.set_directory(directory);
-    }
-    dialog.pick_file()
-}
-
-fn pick_profile_directory(source: &str) -> Option<PathBuf> {
-    let mut dialog = rfd::FileDialog::new().set_title("Select profiles directory");
-    if let Some(directory) = current_picker_directory(source) {
-        dialog = dialog.set_directory(directory);
-    }
-    dialog.pick_folder()
-}
 
 /// Show or hide the macOS Dock icon.
 ///
@@ -166,232 +53,6 @@ fn set_dock_icon_visible(visible: bool) {
 
 #[cfg(not(target_os = "macos"))]
 fn set_dock_icon_visible(_visible: bool) {}
-
-enum TrayAction {
-    Menu(MenuEvent),
-    Tray(TrayIconEvent),
-}
-
-struct TrayMenuParts {
-    menu: Menu,
-    status: MenuItem,
-    show: MenuItem,
-    start_all: MenuItem,
-    stop_all: MenuItem,
-    autostart: CheckMenuItem,
-    quit: MenuItem,
-    profiles: Vec<(PathBuf, CheckMenuItem)>,
-}
-
-struct Tray {
-    icon: TrayIcon,
-    status: MenuItem,
-    _show: MenuItem,
-    start_all: MenuItem,
-    stop_all: MenuItem,
-    autostart: CheckMenuItem,
-    _quit: MenuItem,
-    profiles: Vec<(PathBuf, CheckMenuItem)>,
-    autostart_checked: bool,
-}
-
-fn profile_menu_id(path: &Path) -> String {
-    format!("{PROFILE_MENU_PREFIX}{}", path.to_string_lossy())
-}
-
-fn build_tray_menu(profiles: &[ProfileState], autostart_enabled: bool) -> Result<TrayMenuParts> {
-    let menu = Menu::new();
-    let status = MenuItem::with_id("status", "Status: 0/0 running", false, None);
-    let show = MenuItem::with_id("show", "Show window", true, None);
-    let start_all = MenuItem::with_id("start-all", "Start all", true, None);
-    let stop_all = MenuItem::with_id("stop-all", "Stop all", false, None);
-    let autostart =
-        CheckMenuItem::with_id("autostart", "Start at login", true, autostart_enabled, None);
-    let quit = MenuItem::with_id("quit", "Quit", true, None);
-
-    let separator1 = PredefinedMenuItem::separator();
-    let separator2 = PredefinedMenuItem::separator();
-    let separator3 = PredefinedMenuItem::separator();
-    menu.append_items(&[&status, &separator1])
-        .context("failed to build tray menu")?;
-
-    let mut profile_items = Vec::with_capacity(profiles.len());
-    for profile in profiles {
-        let item = CheckMenuItem::with_id(
-            profile_menu_id(&profile.path),
-            format!("{} - {}", profile.name, profile.state.label()),
-            true,
-            profile.state.is_active(),
-            None,
-        );
-        menu.append(&item).context("failed to build tray menu")?;
-        profile_items.push((profile.path.clone(), item));
-    }
-
-    menu.append(&separator2)
-        .context("failed to build tray menu")?;
-    menu.append_items(&[&show, &start_all, &stop_all])
-        .context("failed to build tray menu")?;
-    menu.append(&separator3)
-        .context("failed to build tray menu")?;
-    menu.append_items(&[&autostart, &quit])
-        .context("failed to build tray menu")?;
-
-    Ok(TrayMenuParts {
-        menu,
-        status,
-        show,
-        start_all,
-        stop_all,
-        autostart,
-        quit,
-        profiles: profile_items,
-    })
-}
-
-impl Tray {
-    fn new(state: &AppState) -> Result<Self> {
-        let autostart_enabled = autostart()
-            .ok()
-            .and_then(|autostart| autostart.is_enabled().ok())
-            .unwrap_or(false);
-        let parts = build_tray_menu(&state.profiles, autostart_enabled)?;
-
-        let icon = TrayIconBuilder::new()
-            .with_menu(Box::new(parts.menu))
-            .with_tooltip("omni-tunnel")
-            .with_icon(build_tray_icon()?)
-            .build()
-            .context("failed to create tray icon")?;
-
-        Ok(Self {
-            icon,
-            status: parts.status,
-            _show: parts.show,
-            start_all: parts.start_all,
-            stop_all: parts.stop_all,
-            autostart: parts.autostart,
-            _quit: parts.quit,
-            profiles: parts.profiles,
-            autostart_checked: autostart_enabled,
-        })
-    }
-
-    fn sync(&mut self, state: &AppState) -> Result<()> {
-        let same_profiles = self.profiles.len() == state.profiles.len()
-            && self
-                .profiles
-                .iter()
-                .zip(&state.profiles)
-                .all(|((path, _), profile)| path == &profile.path);
-        if !same_profiles {
-            let parts = build_tray_menu(&state.profiles, self.autostart_checked)?;
-            self.icon.set_menu(Some(Box::new(parts.menu)));
-            self.status = parts.status;
-            self._show = parts.show;
-            self.start_all = parts.start_all;
-            self.stop_all = parts.stop_all;
-            self.autostart = parts.autostart;
-            self._quit = parts.quit;
-            self.profiles = parts.profiles;
-        }
-
-        for (path, item) in &self.profiles {
-            if let Some(profile) = state.profiles.iter().find(|profile| &profile.path == path) {
-                item.set_text(format!("{} - {}", profile.name, profile.state.label()));
-                item.set_checked(profile.state.is_active());
-            }
-        }
-
-        let running = state
-            .profiles
-            .iter()
-            .filter(|profile| profile.state.is_active())
-            .count();
-        self.status.set_text(format!(
-            "Status: {running}/{} running",
-            state.profiles.len()
-        ));
-        self.start_all.set_enabled(
-            state
-                .profiles
-                .iter()
-                .any(|profile| !profile.state.is_active()),
-        );
-        self.stop_all.set_enabled(running > 0);
-        let _ = self.icon.set_tooltip(Some(format!(
-            "omni-tunnel: {running}/{} running",
-            state.profiles.len()
-        )));
-        Ok(())
-    }
-}
-
-fn autostart() -> Result<AutoLaunch> {
-    let path = std::env::current_exe().context("failed to find the application executable")?;
-    let path = path.to_string_lossy();
-    let mut builder = AutoLaunchBuilder::new();
-    builder.set_app_name("omni-tunnel");
-    builder.set_app_path(&path);
-    // Launch silently into the tray when started by the OS at login.
-    builder.set_args(&["--hidden"]);
-    builder.build().context("failed to configure autostart")
-}
-
-fn started_hidden() -> bool {
-    std::env::args_os()
-        .skip(1)
-        .any(|arg| arg == "--hidden" || arg == "--minimized")
-}
-
-fn build_tray_icon() -> Result<tray_icon::Icon> {
-    const SIZE: usize = 32;
-    let mut rgba = vec![0u8; SIZE * SIZE * 4];
-    let center = (SIZE as f32 - 1.0) / 2.0;
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let dx = x as f32 - center;
-            let dy = y as f32 - center;
-            let distance = (dx * dx + dy * dy).sqrt();
-            let offset = (y * SIZE + x) * 4;
-            if distance <= 14.0 {
-                rgba[offset] = 32;
-                rgba[offset + 1] = 150;
-                rgba[offset + 2] = 160;
-                rgba[offset + 3] = 255;
-            }
-            let in_bar = (10..=21).contains(&x)
-                && ((9..=11).contains(&y) || (15..=17).contains(&y) || (21..=23).contains(&y));
-            if in_bar {
-                rgba[offset] = 245;
-                rgba[offset + 1] = 250;
-                rgba[offset + 2] = 250;
-                rgba[offset + 3] = 255;
-            }
-        }
-    }
-    tray_icon::Icon::from_rgba(rgba, SIZE as u32, SIZE as u32)
-        .context("failed to build tray icon image")
-}
-
-fn install_tray_handlers(ctx: &egui::Context) -> Receiver<TrayAction> {
-    let (sender, receiver) = mpsc::channel();
-
-    let menu_sender = sender.clone();
-    let menu_ctx = ctx.clone();
-    MenuEvent::set_event_handler(Some(Arc::new(move |event| {
-        let _ = menu_sender.send(TrayAction::Menu(event));
-        menu_ctx.request_repaint();
-    })));
-
-    let tray_ctx = ctx.clone();
-    TrayIconEvent::set_event_handler(Some(move |event| {
-        let _ = sender.send(TrayAction::Tray(event));
-        tray_ctx.request_repaint();
-    }));
-
-    receiver
-}
 
 pub struct DesktopApp {
     controller: AppController,
@@ -484,97 +145,6 @@ fn tab_button(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
     .clicked()
 }
 
-fn log_level_color(level: LogLevel) -> egui::Color32 {
-    match level {
-        LogLevel::Trace => egui::Color32::from_rgb(139, 148, 158),
-        LogLevel::Debug => egui::Color32::from_rgb(88, 166, 255),
-        LogLevel::Info => egui::Color32::from_rgb(63, 185, 80),
-        LogLevel::Warn => egui::Color32::from_rgb(210, 153, 34),
-        LogLevel::Error => egui::Color32::from_rgb(248, 81, 73),
-    }
-}
-
-fn log_matches(record: &LogRecord, query: &str) -> bool {
-    if query.is_empty() {
-        return true;
-    }
-    record.message.to_lowercase().contains(query)
-        || record.target.to_lowercase().contains(query)
-        || record
-            .profile
-            .as_deref()
-            .is_some_and(|profile| profile.to_lowercase().contains(query))
-        || record
-            .spans
-            .iter()
-            .any(|span| span.to_lowercase().contains(query))
-        || record.fields.iter().any(|(key, value)| {
-            key.to_lowercase().contains(query) || value.to_lowercase().contains(query)
-        })
-}
-
-fn render_log_row(ui: &mut egui::Ui, record: &LogRecord) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(
-            egui::RichText::new(format!("+{:>7.3}s", record.elapsed.as_secs_f64()))
-                .monospace()
-                .weak(),
-        );
-        ui.label(
-            egui::RichText::new(record.level.label())
-                .monospace()
-                .strong()
-                .color(log_level_color(record.level)),
-        );
-        if let Some(profile) = &record.profile {
-            ui.label(
-                egui::RichText::new(format!("[{profile}]"))
-                    .monospace()
-                    .color(egui::Color32::from_rgb(42, 154, 162)),
-            );
-        }
-        ui.label(egui::RichText::new(&record.target).monospace().weak());
-        if !record.message.is_empty() {
-            ui.label(&record.message);
-        }
-        for span in &record.spans {
-            ui.label(egui::RichText::new(span).monospace().weak());
-        }
-        for (key, value) in &record.fields {
-            ui.label(
-                egui::RichText::new(format!("{key}={value}"))
-                    .monospace()
-                    .weak(),
-            );
-        }
-    });
-}
-
-fn format_log_record(record: &LogRecord) -> String {
-    let mut line = format!(
-        "+{:.3}s {:<5} {}",
-        record.elapsed.as_secs_f64(),
-        record.level.label(),
-        record.target
-    );
-    if let Some(profile) = &record.profile {
-        line.push_str(&format!(" [{profile}]"));
-    }
-    if !record.message.is_empty() {
-        line.push(' ');
-        line.push_str(&record.message);
-    }
-    for span in &record.spans {
-        line.push(' ');
-        line.push_str(span);
-    }
-    for (key, value) in &record.fields {
-        line.push_str(&format!(" {key}={value}"));
-    }
-    line
-}
-
 impl DesktopApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Result<Self> {
         apply_theme(&cc.egui_ctx);
@@ -591,24 +161,11 @@ impl DesktopApp {
         }
         let mut source_error = None;
         let mut startup_errors = Vec::new();
-        match profile::load_set(Path::new(profiles_source.trim())) {
-            Ok(references) => {
-                let (entries, available): (Vec<ProfileEntry>, Vec<PathBuf>) = references
-                    .into_iter()
-                    .map(|reference| {
-                        (
-                            ProfileEntry {
-                                name: reference.name,
-                                path: reference.path.clone(),
-                            },
-                            reference.path,
-                        )
-                    })
-                    .unzip();
-                controller.set_profiles(entries);
+        match controller.set_profile_source(Path::new(profiles_source.trim())) {
+            Ok(entries) => {
                 saved_profiles = Some(PathBuf::from(profiles_source.trim()));
                 for path in &enabled_profiles {
-                    if available.iter().any(|candidate| candidate == path)
+                    if entries.iter().any(|entry| &entry.path == path)
                         && let Err(err) = controller.start_profile(path)
                     {
                         startup_errors.push(format!(
@@ -712,18 +269,9 @@ impl DesktopApp {
             self.push_message(LogLevel::Error, "profiles source is empty");
             return;
         }
-        match profile::load_set(Path::new(&source)) {
-            Ok(references) => {
-                let count = references.len();
-                self.controller.set_profiles(
-                    references
-                        .into_iter()
-                        .map(|reference| ProfileEntry {
-                            name: reference.name,
-                            path: reference.path,
-                        })
-                        .collect(),
-                );
+        match self.controller.set_profile_source(Path::new(&source)) {
+            Ok(entries) => {
+                let count = entries.len();
                 self.source_error = None;
                 self.saved_profiles = Some(PathBuf::from(&source));
                 self.push_message(
