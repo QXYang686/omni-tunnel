@@ -40,6 +40,12 @@ In profiles, `agent = true` uses the platform default and
 `agent = "/path/to/agent.sock"` uses a specific Unix socket or Windows named
 pipe.
 
+Forwarded identities keep the comments reported by the local ssh-agent.
+Identities loaded from `identity_file` use the key's embedded comment, the
+matching `.pub` file's comment, or the key file name; if an agent supplies no
+comment, a short fingerprint-based label is generated so `ssh-add -L` always
+shows a distinguishable name.
+
 ### Connection authentication agent
 
 Connection authentication uses `SSH_AUTH_SOCK` when no `identity_file` or

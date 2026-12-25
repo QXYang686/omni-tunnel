@@ -18,8 +18,13 @@ const SSH_AGENT_RSA_SHA2_256: u32 = 2;
 const SSH_AGENT_RSA_SHA2_512: u32 = 4;
 
 pub struct AgentForwarder {
-    private_keys: Vec<Arc<PrivateKey>>,
+    private_keys: Vec<ForwardedKey>,
     local_agent: LocalAgentConfig,
+}
+
+struct ForwardedKey {
+    key: Arc<PrivateKey>,
+    comment: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -37,7 +42,11 @@ impl AgentForwarder {
         let mut private_keys = Vec::with_capacity(identity_files.len());
         for identity_file in identity_files {
             let key = load_forwarded_key(identity_file)?;
-            private_keys.push(Arc::new(key));
+            let comment = private_key_comment(identity_file, &key);
+            private_keys.push(ForwardedKey {
+                key: Arc::new(key),
+                comment,
+            });
         }
         Ok(Self {
             private_keys,
@@ -54,14 +63,15 @@ impl AgentForwarder {
         };
 
         let mut identities = Vec::new();
-        for key in &self.private_keys {
+        for forwarded in &self.private_keys {
             identities.push(ForwardedIdentity {
-                blob: key
+                blob: forwarded
+                    .key
                     .public_key()
                     .to_bytes()
                     .context("failed to encode public key")?,
-                comment: "omni-tunnel".to_owned(),
-                source: IdentitySource::Private(key.clone()),
+                comment: forwarded.comment.clone(),
+                source: IdentitySource::Private(forwarded.key.clone()),
             });
         }
         if let Some(agent) = local_agent.as_mut()
@@ -76,9 +86,10 @@ impl AgentForwarder {
                         .to_bytes()
                         .context("failed to encode ssh-agent certificate")?,
                 };
+                let comment = forwarded_agent_comment(&identity);
                 identities.push(ForwardedIdentity {
                     blob,
-                    comment: identity.comment().to_owned(),
+                    comment,
                     source: IdentitySource::Agent(Box::new(identity)),
                 });
             }
@@ -99,6 +110,46 @@ impl AgentForwarder {
 
         Ok(())
     }
+}
+
+fn private_key_comment(identity_file: &Path, key: &PrivateKey) -> String {
+    let embedded = key.comment().to_string();
+    if !embedded.trim().is_empty() {
+        return embedded;
+    }
+    if let Some(comment) = public_key_comment(identity_file) {
+        return comment;
+    }
+    identity_file
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or_else(|| "omni-tunnel".to_owned())
+}
+
+fn public_key_comment(identity_file: &Path) -> Option<String> {
+    let mut public_path = identity_file.as_os_str().to_os_string();
+    public_path.push(".pub");
+    let contents = std::fs::read_to_string(PathBuf::from(public_path)).ok()?;
+    let key = ssh_key::PublicKey::from_openssh(&contents).ok()?;
+    let comment = key.comment().to_string();
+    (!comment.trim().is_empty()).then_some(comment)
+}
+
+fn forwarded_agent_comment(identity: &AgentIdentity) -> String {
+    let comment = identity.comment().trim();
+    if !comment.is_empty() {
+        return comment.to_owned();
+    }
+    let public_key = identity.public_key();
+    let fingerprint = public_key.fingerprint(HashAlg::Sha256).to_string();
+    let short: String = fingerprint
+        .strip_prefix("SHA256:")
+        .unwrap_or(&fingerprint)
+        .chars()
+        .take(12)
+        .collect();
+    format!("{} {}", public_key.algorithm(), short)
 }
 
 fn load_forwarded_key(identity_file: &Path) -> Result<PrivateKey> {
@@ -345,5 +396,39 @@ impl LocalAgent {
         _data: Vec<u8>,
     ) -> Option<Vec<u8>> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PUBLIC_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXPddCUCbsAShg6+21q/MIvFM27xlqVr+Yg3MoHqUZp alice@example";
+
+    #[test]
+    fn public_key_comment_is_read_from_pub_file() {
+        let dir =
+            std::env::temp_dir().join(format!("omni-tunnel-agent-comment-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key_path = dir.join("id_ed25519");
+        std::fs::write(dir.join("id_ed25519.pub"), PUBLIC_KEY).unwrap();
+
+        assert_eq!(
+            public_key_comment(&key_path).as_deref(),
+            Some("alice@example")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn forwarded_agent_comment_falls_back_to_fingerprint() {
+        let key = ssh_key::PublicKey::from_openssh(PUBLIC_KEY).unwrap();
+        let identity = AgentIdentity::PublicKey {
+            key,
+            comment: String::new(),
+        };
+        let comment = forwarded_agent_comment(&identity);
+        assert!(comment.starts_with("ssh-ed25519 "));
+        assert!(comment.len() > "ssh-ed25519 ".len() + 6);
     }
 }
