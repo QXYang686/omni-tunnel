@@ -48,9 +48,10 @@ shows a distinguishable name.
 
 ### Connection authentication agent
 
-Connection authentication uses `SSH_AUTH_SOCK` when no `identity_file` or
-`password` is configured. In profiles, the agent used for authentication can
-also be selected explicitly:
+When no `identity_file` or `password` is configured, connection
+authentication uses the platform's default ssh-agent: `SSH_AUTH_SOCK` on Unix,
+and the OpenSSH agent named pipe (or `SSH_AUTH_SOCK` when set) on Windows. In
+profiles, the agent used for authentication can also be selected explicitly:
 
 ```toml
 [connection]

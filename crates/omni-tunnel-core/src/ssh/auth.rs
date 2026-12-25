@@ -4,11 +4,16 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use russh::keys::{PrivateKeyWithHashAlg, load_secret_key};
 
+#[cfg(any(unix, windows))]
+use russh::keys::agent::client::{AgentClient, AgentStream};
+
 use super::Connection;
 use super::agent::LocalAgentConfig;
 
 /// Authenticate using explicit private keys and/or a password. When neither is
-/// supplied, identities from the ssh-agent at `SSH_AUTH_SOCK` are tried.
+/// supplied, identities from the platform's ssh-agent are tried:
+/// `SSH_AUTH_SOCK` on Unix, and the OpenSSH named pipe (or `SSH_AUTH_SOCK` when
+/// set) on Windows.
 #[tracing::instrument(
     skip(connection, identity_files, password),
     fields(
@@ -111,7 +116,14 @@ pub fn agent_configured() -> bool {
         std::env::var_os("SSH_AUTH_SOCK").is_some_and(|value| !value.is_empty())
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // Windows always has the OpenSSH named-pipe endpoint to try. If the
+        // agent is not running, the connection attempt reports a precise error.
+        true
+    }
+
+    #[cfg(not(any(unix, windows)))]
     {
         false
     }
@@ -129,16 +141,10 @@ pub fn agent_available(config: &LocalAgentConfig) -> bool {
 }
 
 #[cfg(unix)]
-#[tracing::instrument(skip_all, fields(user = %user), level = "debug")]
-async fn authenticate_with_agent(
-    connection: &Connection,
-    user: &str,
+async fn connect_agent(
     local_agent: &LocalAgentConfig,
-) -> Result<()> {
-    use russh::keys::agent::AgentIdentity;
-    use russh::keys::agent::client::AgentClient;
-
-    let mut agent = match local_agent {
+) -> Result<AgentClient<Box<dyn AgentStream + Send + Unpin>>> {
+    let client = match local_agent {
         LocalAgentConfig::Path(path) => AgentClient::connect_uds(path)
             .await
             .with_context(|| format!("failed to connect to ssh-agent at {path}"))?,
@@ -147,6 +153,39 @@ async fn authenticate_with_agent(
             .context("failed to connect to ssh-agent")?,
         LocalAgentConfig::Disabled => bail!("ssh-agent authentication is disabled"),
     };
+    Ok(client.dynamic())
+}
+
+#[cfg(windows)]
+async fn connect_agent(
+    local_agent: &LocalAgentConfig,
+) -> Result<AgentClient<Box<dyn AgentStream + Send + Unpin>>> {
+    let path = match local_agent {
+        LocalAgentConfig::Path(path) => std::ffi::OsString::from(path),
+        LocalAgentConfig::Default => super::agent::default_endpoint(),
+        LocalAgentConfig::Disabled => bail!("ssh-agent authentication is disabled"),
+    };
+    let client = AgentClient::connect_named_pipe(&path)
+        .await
+        .with_context(|| {
+            format!(
+                "failed to connect to ssh-agent at {}",
+                path.to_string_lossy()
+            )
+        })?;
+    Ok(client.dynamic())
+}
+
+#[cfg(any(unix, windows))]
+#[tracing::instrument(skip_all, fields(user = %user), level = "debug")]
+async fn authenticate_with_agent(
+    connection: &Connection,
+    user: &str,
+    local_agent: &LocalAgentConfig,
+) -> Result<()> {
+    use russh::keys::agent::AgentIdentity;
+
+    let mut agent = connect_agent(local_agent).await?;
     let identities = agent
         .request_identities()
         .await
@@ -199,7 +238,7 @@ async fn authenticate_with_agent(
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 async fn authenticate_with_agent(
     _connection: &Connection,
     _user: &str,

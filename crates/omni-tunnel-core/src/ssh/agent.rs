@@ -323,6 +323,13 @@ async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, payload: &[u8]) -> s
     writer.flush().await
 }
 
+#[cfg(windows)]
+pub(crate) fn default_endpoint() -> std::ffi::OsString {
+    std::env::var_os("SSH_AUTH_SOCK")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| std::ffi::OsString::from(r"\\.\pipe\openssh-ssh-agent"))
+}
+
 #[cfg(unix)]
 struct LocalAgent(russh::keys::agent::client::AgentClient<tokio::net::UnixStream>);
 
@@ -352,8 +359,7 @@ impl LocalAgent {
     #[cfg(windows)]
     async fn connect(config: &LocalAgentConfig) -> Option<Self> {
         let path = match config {
-            LocalAgentConfig::Default => std::env::var_os("SSH_AUTH_SOCK")
-                .unwrap_or_else(|| std::ffi::OsString::from(r"\\.\pipe\openssh-ssh-agent")),
+            LocalAgentConfig::Default => default_endpoint(),
             LocalAgentConfig::Path(path) => std::ffi::OsString::from(path),
             LocalAgentConfig::Disabled => return None,
         };
