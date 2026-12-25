@@ -281,25 +281,25 @@ pub async fn run(
             Some(pending) = pending_rx.recv() => {
                 match pending {
                     PendingLocal::Fixed { stream, peer, spec } => {
+                        let connection = connection.clone();
                         let span = tracing::debug_span!(
                             "local_forward_connection",
                             host = %spec.host,
                             port = spec.host_port,
                             peer = %peer
                         );
-                        let channel = connection
-                            .open_direct_tcpip_channel(
-                                &spec.host,
-                                spec.host_port,
-                                &peer.ip().to_string(),
-                                peer.port(),
-                            )
-                            .instrument(span.clone())
-                            .await;
-                        match channel {
-                            Ok(channel) => {
-                                pump_tasks.spawn(
-                                    async move {
+                        pump_tasks.spawn(
+                            async move {
+                                let channel = connection
+                                    .open_direct_tcpip_channel(
+                                        &spec.host,
+                                        spec.host_port,
+                                        &peer.ip().to_string(),
+                                        peer.port(),
+                                    )
+                                    .await;
+                                match channel {
+                                    Ok(channel) => {
                                         let mut stream = stream;
                                         let mut channel_stream = channel.into_stream();
                                         match tokio::io::copy_bidirectional(
@@ -319,25 +319,27 @@ pub async fn run(
                                             ),
                                         }
                                     }
-                                    .instrument(span),
-                                );
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            host = %spec.host,
+                                            port = spec.host_port,
+                                            error = %err,
+                                            "failed to open local forward channel"
+                                        );
+                                    }
+                                }
                             }
-                            Err(err) => {
-                                tracing::warn!(
-                                    host = %spec.host,
-                                    port = spec.host_port,
-                                    error = %err,
-                                    "failed to open local forward channel"
-                                );
-                            }
-                        }
+                            .instrument(span),
+                        );
                     }
                     PendingLocal::Proxy { stream, peer, spec } => {
                         let connection = connection.clone();
                         let span = tracing::debug_span!(
                             "local_proxy_connection",
                             protocol = %spec.protocol,
-                            peer = %peer
+                            peer = %peer,
+                            host = tracing::field::Empty,
+                            port = tracing::field::Empty
                         );
                         pump_tasks.spawn(
                             async move {
@@ -355,7 +357,8 @@ pub async fn run(
                         let span = tracing::debug_span!(
                             "local_web_connection",
                             port = spec.bind_port,
-                            peer = %peer
+                            peer = %peer,
+                            host = tracing::field::Empty
                         );
                         pump_tasks.spawn(
                             async move {
@@ -393,6 +396,8 @@ async fn serve_local_proxy(
     )
     .await
     .context("proxy handshake timed out")??;
+    tracing::Span::current().record("host", target.host.as_str());
+    tracing::Span::current().record("port", target.port);
     tracing::debug!(
         protocol = %spec.protocol,
         host = %target.host,
@@ -441,6 +446,7 @@ async fn serve_local_web(
     let sniffed = tokio::time::timeout(proxy::HANDSHAKE_TIMEOUT, web::read_request(&mut stream))
         .await
         .context("web request timed out")??;
+    tracing::Span::current().record("host", sniffed.host.as_str());
     tracing::debug!(
         host = %sniffed.host,
         port = spec.bind_port,
