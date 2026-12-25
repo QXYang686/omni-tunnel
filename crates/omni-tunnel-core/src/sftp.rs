@@ -70,7 +70,7 @@ pub struct SftpClient {
 }
 
 impl SftpClient {
-    #[tracing::instrument(skip_all, level = "debug")]
+    #[tracing::instrument(skip_all, name = "sftp_connect", level = "debug")]
     pub async fn connect(connection: &Connection) -> Result<Self> {
         let channel = connection
             .open_session_channel()
@@ -102,7 +102,7 @@ impl SftpClient {
         Ok(client)
     }
 
-    #[tracing::instrument(skip_all, level = "debug")]
+    #[tracing::instrument(skip_all, name = "sftp_close", level = "debug")]
     pub async fn close(self) -> Result<()> {
         tracing::debug!("closing SFTP subsystem");
         let _ = self.channel.eof().await;
@@ -283,6 +283,7 @@ impl SftpClient {
 
 #[tracing::instrument(
     skip_all,
+    name = "sftp_put",
     fields(local = %local_path.display(), remote = remote_path),
     level = "debug"
 )]
@@ -370,6 +371,7 @@ pub async fn put_file(
 
 #[tracing::instrument(
     skip_all,
+    name = "sftp_get",
     fields(remote = remote_path, local = %local_path.display()),
     level = "debug"
 )]

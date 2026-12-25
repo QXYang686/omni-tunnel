@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
+use tracing::Instrument;
 
 use crate::ssh::Connection;
 
@@ -68,13 +69,22 @@ impl ShutdownSignal {
     }
 }
 
-#[tracing::instrument(skip_all, level = "debug")]
 pub async fn run_single<F>(connection: Connection, shutdown: Shutdown, task: F) -> Result<u8>
 where
     F: Future<Output = Result<u8>> + Send + 'static,
 {
+    let span = connection.span();
+    run_single_inner(connection, shutdown, task)
+        .instrument(span)
+        .await
+}
+
+async fn run_single_inner<F>(connection: Connection, shutdown: Shutdown, task: F) -> Result<u8>
+where
+    F: Future<Output = Result<u8>> + Send + 'static,
+{
     let mut tasks = JoinSet::new();
-    tasks.spawn(task);
+    tasks.spawn(task.instrument(connection.span()));
     let closed = connection.wait_closed();
     tokio::pin!(closed);
     let mut task_result = None;
@@ -127,7 +137,6 @@ enum AttemptResult {
 /// Run a long-lived command and reconnect/restart it whenever the SSH
 /// connection is lost. Only failures after a successful initial connection
 /// trigger reconnects.
-#[tracing::instrument(skip_all, level = "debug")]
 pub async fn run_persistent<C, CF, S, SF>(
     mut connect: C,
     mut start: S,
@@ -162,8 +171,11 @@ where
 
             let shutdown = Shutdown::new();
             let mut tasks = JoinSet::new();
-            tasks.spawn(start(connection.clone(), shutdown.signal()));
-            let closed = connection.wait_closed();
+            let connection_span = connection.span();
+            tasks.spawn(
+                start(connection.clone(), shutdown.signal()).instrument(connection_span.clone()),
+            );
+            let closed = connection.wait_closed().instrument(connection_span);
             tokio::pin!(closed);
 
             let outcome = tokio::select! {
@@ -223,7 +235,7 @@ where
                 }
             };
 
-            connection.disconnect().await;
+            connection.disconnect().instrument(connection.span()).await;
             attempt
         };
 

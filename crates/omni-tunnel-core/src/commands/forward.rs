@@ -34,6 +34,7 @@ enum PendingLocal {
 /// connection closes.
 #[tracing::instrument(
     skip_all,
+    name = "forward_session",
     fields(local = local.len(), remote = remote.len()),
     level = "debug"
 )]
@@ -280,6 +281,12 @@ pub async fn run(
             Some(pending) = pending_rx.recv() => {
                 match pending {
                     PendingLocal::Fixed { stream, peer, spec } => {
+                        let span = tracing::debug_span!(
+                            "local_forward_connection",
+                            host = %spec.host,
+                            port = spec.host_port,
+                            peer = %peer
+                        );
                         let channel = connection
                             .open_direct_tcpip_channel(
                                 &spec.host,
@@ -287,14 +294,10 @@ pub async fn run(
                                 &peer.ip().to_string(),
                                 peer.port(),
                             )
+                            .instrument(span.clone())
                             .await;
                         match channel {
                             Ok(channel) => {
-                                let span = tracing::debug_span!(
-                                    "local_forward_connection",
-                                    host = %spec.host,
-                                    port = spec.host_port
-                                );
                                 pump_tasks.spawn(
                                     async move {
                                         let mut stream = stream;
@@ -331,7 +334,11 @@ pub async fn run(
                     }
                     PendingLocal::Proxy { stream, peer, spec } => {
                         let connection = connection.clone();
-                        let span = tracing::Span::current();
+                        let span = tracing::debug_span!(
+                            "local_proxy_connection",
+                            protocol = %spec.protocol,
+                            peer = %peer
+                        );
                         pump_tasks.spawn(
                             async move {
                                 if let Err(err) =
@@ -345,7 +352,11 @@ pub async fn run(
                     }
                     PendingLocal::Web { stream, peer, spec } => {
                         let connection = connection.clone();
-                        let span = tracing::Span::current();
+                        let span = tracing::debug_span!(
+                            "local_web_connection",
+                            port = spec.bind_port,
+                            peer = %peer
+                        );
                         pump_tasks.spawn(
                             async move {
                                 if let Err(err) =
@@ -369,11 +380,6 @@ pub async fn run(
     Ok(0)
 }
 
-#[tracing::instrument(
-    skip_all,
-    fields(protocol = %spec.protocol, peer = %peer),
-    level = "debug"
-)]
 async fn serve_local_proxy(
     connection: Connection,
     stream: TcpStream,
@@ -425,11 +431,6 @@ async fn serve_local_proxy(
     }
 }
 
-#[tracing::instrument(
-    skip_all,
-    fields(port = spec.bind_port, peer = %peer),
-    level = "debug"
-)]
 async fn serve_local_web(
     connection: Connection,
     stream: TcpStream,

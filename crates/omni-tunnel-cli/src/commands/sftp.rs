@@ -89,6 +89,7 @@ pub async fn run(target: &ConnectionTarget, args: SftpArgs) -> Result<u8> {
     .await
 }
 
+#[tracing::instrument(skip_all, name = "sftp_session", level = "debug")]
 async fn run_sftp(connection: Connection, args: SftpArgs) -> Result<u8> {
     let mut client = SftpClient::connect(&connection).await?;
     let result = match args.command {

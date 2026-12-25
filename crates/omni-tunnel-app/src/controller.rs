@@ -374,6 +374,12 @@ fn profile_io(events: mpsc::UnboundedSender<AppEvent>, profile: String) -> Profi
 }
 
 #[allow(clippy::too_many_arguments)]
+#[tracing::instrument(
+    skip_all,
+    name = "profile",
+    fields(profile = %name, path = %path.display(), tasks = tasks.len()),
+    level = "info"
+)]
 async fn run_profile_session(
     session_id: u64,
     path: PathBuf,

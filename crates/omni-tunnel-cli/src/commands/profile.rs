@@ -19,6 +19,12 @@ pub struct ProfileArgs {
     pub config: PathBuf,
 }
 
+#[tracing::instrument(
+    skip_all,
+    name = "profile",
+    fields(tasks = profile_config.tasks.len()),
+    level = "info"
+)]
 pub async fn run(
     target: &ConnectionTarget,
     user: String,

@@ -24,6 +24,7 @@ impl ExecArgs {
     }
 }
 
+#[tracing::instrument(skip_all, name = "exec", level = "debug")]
 pub async fn run(target: &ConnectionTarget, args: ExecArgs) -> Result<u8> {
     let command = args.command_string();
     run_once(target, move |connection, signal| async move {

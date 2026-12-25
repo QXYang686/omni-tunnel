@@ -10,7 +10,6 @@ use crate::commands::{agent, exec, forward, shell, watchdog};
 use crate::runtime::{Reporter, Shutdown, ShutdownSignal};
 use crate::ssh::Connection;
 
-#[tracing::instrument(skip_all, fields(tasks = tasks.len()), level = "info")]
 pub async fn run(
     connection: Connection,
     tasks: Vec<TaskSpec>,
@@ -25,8 +24,8 @@ pub async fn run(
     for (index, task) in tasks.into_iter().enumerate() {
         let kind = task.kind();
         let label = format!("task {} ({kind})", index + 1);
-        let span = tracing::info_span!("profile_task", task = %label, kind);
         let task_connection = connection.clone();
+        let connection_span = connection.span();
         let signal = shutdown.signal();
         let user = user.clone();
         let task_io = io.clone();
@@ -90,7 +89,7 @@ pub async fn run(
                 );
                 (label, result)
             }
-            .instrument(span),
+            .instrument(connection_span),
         );
     }
 

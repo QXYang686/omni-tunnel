@@ -56,7 +56,8 @@ impl Drop for SupervisorGuard {
 }
 
 pub(crate) fn spawn_supervisor(receiver: mpsc::Receiver<ConnectionEvent>) -> Arc<SupervisorGuard> {
-    let task = tokio::spawn(ConnectionSupervisor::new(receiver).run());
+    let parent = tracing::Span::current();
+    let task = tokio::spawn(ConnectionSupervisor::new(receiver).run().instrument(parent));
     Arc::new(SupervisorGuard {
         abort: task.abort_handle(),
     })

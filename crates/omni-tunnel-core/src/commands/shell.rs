@@ -8,7 +8,7 @@ use crate::terminal::Console;
 
 /// Start an interactive shell, using a PTY when available, and return its exit
 /// code.
-#[tracing::instrument(skip_all, level = "debug")]
+#[tracing::instrument(skip_all, name = "shell_session", level = "debug")]
 pub async fn run(
     connection: Connection,
     io: IoStreams,

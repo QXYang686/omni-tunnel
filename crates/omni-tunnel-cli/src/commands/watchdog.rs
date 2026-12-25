@@ -18,6 +18,7 @@ pub struct WatchdogArgs {
     pub count: u32,
 }
 
+#[tracing::instrument(skip_all, name = "watchdog", level = "debug")]
 pub async fn run(
     target: &ConnectionTarget,
     args: WatchdogArgs,

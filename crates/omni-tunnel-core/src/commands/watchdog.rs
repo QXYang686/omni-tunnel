@@ -10,6 +10,7 @@ use crate::ssh::Connection;
 /// Feed the remote watchdog until Ctrl-C, connection loss, or watchdog exit.
 #[tracing::instrument(
     skip_all,
+    name = "watchdog_session",
     fields(interval = interval, count = count),
     level = "debug"
 )]

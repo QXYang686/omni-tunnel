@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 
 use anyhow::Result;
+use tracing::Instrument;
 
 use crate::spec::JumpHosts;
 use crate::ssh::agent::LocalAgentConfig;
@@ -45,6 +46,7 @@ pub async fn establish_connection(target: &ConnectionTarget) -> Result<Connectio
         &target.local_agent,
     )
     .await?;
+    connection.span().record("user", target.user.as_str());
     auth::authenticate(
         &connection,
         &target.user,
@@ -52,6 +54,7 @@ pub async fn establish_connection(target: &ConnectionTarget) -> Result<Connectio
         target.password.as_deref(),
         &target.local_agent,
     )
+    .instrument(connection.span())
     .await?;
     tracing::info!(
         host = %target.host,

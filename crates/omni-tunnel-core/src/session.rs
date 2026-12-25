@@ -14,6 +14,7 @@ enum WriterEvent {
 
 #[tracing::instrument(
     skip_all,
+    name = "session_channel",
     fields(send_resizes = resizes.is_some()),
     level = "debug"
 )]

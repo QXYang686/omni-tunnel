@@ -13,6 +13,7 @@ use crate::ssh::agent::{AgentForwarder, LocalAgentConfig};
 /// `~/.ssh/agent.sock`, then keep the connection alive.
 #[tracing::instrument(
     skip_all,
+    name = "agent_session",
     fields(
         identity_files = identity_files.len(),
         local_agent = ?local_agent

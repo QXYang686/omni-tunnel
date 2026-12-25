@@ -6,6 +6,7 @@ use russh::client;
 use russh::keys::PublicKeyOrCertificate;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
+use tracing::Instrument;
 
 use crate::spec::{ForwardSpec, ProxyForwardSpec, WebForwardSpec};
 
@@ -87,55 +88,79 @@ pub struct Connection {
     host: String,
     port: u16,
     jumps: Vec<Connection>,
+    span: tracing::Span,
 }
 
 impl Connection {
     /// Establish the TCP connection and complete the SSH handshake.
-    #[tracing::instrument(skip_all, fields(host = %host, port = port), level = "debug")]
     pub async fn connect(host: &str, port: u16) -> Result<Self> {
-        let config = Arc::new(client::Config::default());
-        let (events, receiver) = mpsc::channel(64);
-        let client = Client {
-            events: events.clone(),
-        };
-        let handle = client::connect(config, (host, port), client)
-            .await
-            .with_context(|| format!("failed to connect to {host}:{port}"))?;
-        let supervisor = supervisor::spawn_supervisor(receiver);
+        let connection_span = tracing::debug_span!(
+            "connection",
+            host = %host,
+            port = port,
+            user = tracing::field::Empty
+        );
+        let span = connection_span.clone();
+        async move {
+            let config = Arc::new(client::Config::default());
+            let (events, receiver) = mpsc::channel(64);
+            let client = Client {
+                events: events.clone(),
+            };
+            let handle = client::connect(config, (host, port), client)
+                .await
+                .with_context(|| format!("failed to connect to {host}:{port}"))?;
+            let supervisor = supervisor::spawn_supervisor(receiver);
 
-        Ok(Self {
-            handle: Arc::new(AsyncMutex::new(handle)),
-            events,
-            _supervisor: supervisor,
-            host: host.to_owned(),
-            port,
-            jumps: Vec::new(),
-        })
+            Ok(Self {
+                handle: Arc::new(AsyncMutex::new(handle)),
+                events,
+                _supervisor: supervisor,
+                host: host.to_owned(),
+                port,
+                jumps: Vec::new(),
+                span,
+            })
+        }
+        .instrument(connection_span)
+        .await
     }
 
-    #[tracing::instrument(skip_all, fields(host = %host, port = port), level = "debug")]
     pub(crate) async fn connect_stream<S>(stream: S, host: &str, port: u16) -> Result<Self>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let config = Arc::new(client::Config::default());
-        let (events, receiver) = mpsc::channel(64);
-        let client = Client {
-            events: events.clone(),
-        };
-        let handle = client::connect_stream(config, stream, client)
-            .await
-            .with_context(|| format!("failed to connect to {host}:{port} through jump host"))?;
-        let supervisor = supervisor::spawn_supervisor(receiver);
+        let connection_span = tracing::debug_span!(
+            "connection",
+            host = %host,
+            port = port,
+            user = tracing::field::Empty,
+            via = "jump"
+        );
+        let span = connection_span.clone();
+        async move {
+            let config = Arc::new(client::Config::default());
+            let (events, receiver) = mpsc::channel(64);
+            let client = Client {
+                events: events.clone(),
+            };
+            let handle = client::connect_stream(config, stream, client)
+                .await
+                .with_context(|| format!("failed to connect to {host}:{port} through jump host"))?;
+            let supervisor = supervisor::spawn_supervisor(receiver);
 
-        Ok(Self {
-            handle: Arc::new(AsyncMutex::new(handle)),
-            events,
-            _supervisor: supervisor,
-            host: host.to_owned(),
-            port,
-            jumps: Vec::new(),
-        })
+            Ok(Self {
+                handle: Arc::new(AsyncMutex::new(handle)),
+                events,
+                _supervisor: supervisor,
+                host: host.to_owned(),
+                port,
+                jumps: Vec::new(),
+                span,
+            })
+        }
+        .instrument(connection_span)
+        .await
     }
 
     pub(crate) async fn open_direct_tcpip_stream(
@@ -189,6 +214,11 @@ impl Connection {
 
     pub fn endpoint(&self) -> (&str, u16) {
         (&self.host, self.port)
+    }
+
+    /// Span covering this connection's lifetime and its child tasks.
+    pub(crate) fn span(&self) -> tracing::Span {
+        self.span.clone()
     }
 
     pub(crate) async fn add_remote_forward(&self, rule: ForwardSpec) -> Result<()> {

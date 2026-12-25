@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
+use tracing::Instrument;
 
 use crate::spec::JumpHosts;
 
@@ -44,7 +45,10 @@ pub async fn connect_target(
                 Some(stream) => Connection::connect_stream(stream, &spec.host, spec.port).await?,
                 None => Connection::connect(&spec.host, spec.port).await?,
             };
-            auth::authenticate(&hop, user, identity_files, password, local_agent).await?;
+            hop.span().record("user", user);
+            auth::authenticate(&hop, user, identity_files, password, local_agent)
+                .instrument(hop.span())
+                .await?;
 
             let (next_host, next_port) = match jumps.hops.get(index + 1) {
                 Some(next) => (next.host.as_str(), next.port),
@@ -56,7 +60,11 @@ pub async fn connect_target(
                 target_port = next_port,
                 "opening channel to next hop"
             );
-            incoming_stream = Some(hop.open_direct_tcpip_stream(next_host, next_port).await?);
+            incoming_stream = Some(
+                hop.open_direct_tcpip_stream(next_host, next_port)
+                    .instrument(hop.span())
+                    .await?,
+            );
             chain.push(hop);
         }
     }

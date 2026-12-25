@@ -24,6 +24,7 @@ pub struct ForwardArgs {
     pub remote: Vec<ForwardRule>,
 }
 
+#[tracing::instrument(skip_all, name = "forward", level = "debug")]
 pub async fn run(
     target: &ConnectionTarget,
     args: ForwardArgs,

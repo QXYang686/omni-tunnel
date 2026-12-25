@@ -25,6 +25,7 @@ pub struct AgentArgs {
     pub agent: Option<Option<String>>,
 }
 
+#[tracing::instrument(skip_all, name = "agent", level = "debug")]
 pub async fn run(
     target: &ConnectionTarget,
     user: String,
