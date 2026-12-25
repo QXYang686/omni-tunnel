@@ -133,12 +133,10 @@ which renders structured tracing events with time, level, target, span, and
 field context. The page supports level and text filtering, copying the
 filtered output, tailing, and changing the tracing capture level at runtime.
 The interface and the topology view follow the system light/dark theme. The
-GUI uses egui's default Latin fonts plus a platform fallback font (Arial
-Unicode or Microsoft YaHei on Windows, PingFang on macOS, Noto/WQY on Linux)
-so localized system messages and CJK text render correctly. Additional
-fallback fonts for other scripts can be listed under `ui_fonts` in the same
-`gui.toml` settings file; they are loaded for both proportional and monospace
-text without code changes.
+GUI enables eframe's native `system_fonts` provider; missing glyphs are
+resolved through the operating system's font fallback (DirectWrite, CoreText,
+or fontconfig), so localized system messages and other scripts render without
+hard-coded language-specific font paths.
 
 The window lists every discovered profile and can start and stop each profile
 individually. In the tray menu, each profile has its own check item: it is
