@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufStream};
-use tokio::net::TcpStream;
 
 use crate::spec::ProxyProtocol;
 
@@ -76,7 +75,7 @@ where
         "connecting to remote proxy target"
     );
 
-    match TcpStream::connect((target.host.as_str(), target.port)).await {
+    match crate::net::connect_tcp(&target.host, target.port).await {
         Ok(mut target_stream) => {
             send_success(&mut stream, protocol).await?;
             match tokio::io::copy_bidirectional(&mut stream, &mut target_stream).await {

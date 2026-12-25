@@ -2,7 +2,6 @@ use anyhow::{Context, Result, bail};
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufStream,
 };
-use tokio::net::TcpStream;
 
 use super::HANDSHAKE_TIMEOUT;
 const MAX_HTTP_HEADER_SIZE: usize = 32 * 1024;
@@ -55,7 +54,7 @@ where
         port = target_port,
         "connecting to remote web target"
     );
-    let mut target = TcpStream::connect((sniffed.host.as_str(), target_port))
+    let mut target = crate::net::connect_tcp(&sniffed.host, target_port)
         .await
         .with_context(|| format!("failed to connect to {}:{target_port}", sniffed.host))?;
     target

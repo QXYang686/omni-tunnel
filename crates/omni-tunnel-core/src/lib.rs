@@ -7,6 +7,7 @@
 pub mod commands;
 pub mod connect;
 pub mod helper;
+pub(crate) mod net;
 pub mod proxy;
 pub mod runtime;
 pub mod session;

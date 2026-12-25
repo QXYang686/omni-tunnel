@@ -194,7 +194,7 @@ impl ConnectionSupervisor {
             let span = tracing::debug_span!("forwarded_tcpip", host = %host, port = port);
             self.tasks.spawn(
                 async move {
-                    match tokio::net::TcpStream::connect((host.as_str(), port)).await {
+                    match crate::net::connect_tcp(&host, port).await {
                         Ok(mut stream) => {
                             reply.accept().await;
                             let mut channel_stream = channel.into_stream();
