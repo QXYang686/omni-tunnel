@@ -7,6 +7,10 @@ description = "egui desktop view for omni-tunnel"
 [dependencies]
 anyhow.workspace = true
 auto-launch = "0.6.1"
+# Keep eframe's defaults off: its default set includes the heavier wgpu
+# renderer, accessibility/web/link features we do not use, and winit's full
+# default feature set. We select the OpenGL renderer explicitly and enable
+# only the native windowing, clipboard, font, and platform features needed.
 eframe = { version = "0.38.1", default-features = false, features = ["clipboard", "default_fonts", "glow", "system_fonts", "x11", "wayland"] }
 omni-tunnel-app = { path = "../omni-tunnel-app" }
 omni-tunnel-core = { path = "../omni-tunnel-core" }
