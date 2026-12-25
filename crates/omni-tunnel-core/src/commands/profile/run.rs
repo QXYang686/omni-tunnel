@@ -7,7 +7,7 @@ use tracing::Instrument;
 
 use super::{ProfileIo, TaskSpec};
 use crate::commands::{agent, exec, forward, shell, watchdog};
-use crate::runtime::{Reporter, Shutdown, ShutdownSignal};
+use crate::runtime::{CancellationToken, Reporter};
 use crate::ssh::Connection;
 
 pub async fn run(
@@ -16,9 +16,9 @@ pub async fn run(
     user: String,
     io: ProfileIo,
     reporter: Arc<dyn Reporter>,
-    mut parent_shutdown: ShutdownSignal,
+    parent_shutdown: CancellationToken,
 ) -> Result<u8> {
-    let shutdown = Shutdown::new();
+    let shutdown = parent_shutdown.child_token();
     let mut join_set = JoinSet::new();
 
     for (index, task) in tasks.into_iter().enumerate() {
@@ -26,7 +26,7 @@ pub async fn run(
         let label = format!("task {} ({kind})", index + 1);
         let task_connection = connection.clone();
         let connection_span = connection.span();
-        let signal = shutdown.signal();
+        let signal = shutdown.child_token();
         let user = user.clone();
         let task_io = io.clone();
         let task_reporter = reporter.clone();

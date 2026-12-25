@@ -8,7 +8,7 @@ use tokio::task::JoinSet;
 use tracing::Instrument;
 
 use crate::proxy::{self, web};
-use crate::runtime::ShutdownSignal;
+use crate::runtime::CancellationToken;
 use crate::spec::{ForwardRule, ForwardSpec, ProxyForwardSpec, WebForwardSpec};
 use crate::ssh::Connection;
 
@@ -43,7 +43,7 @@ pub async fn run(
     local: Vec<ForwardRule>,
     remote: Vec<ForwardRule>,
     mut stderr: impl AsyncWrite + Unpin + Send + 'static,
-    mut shutdown: ShutdownSignal,
+    shutdown: CancellationToken,
 ) -> Result<u8> {
     let (pending_tx, mut pending_rx) = mpsc::unbounded_channel::<PendingLocal>();
     let mut listener_tasks = JoinSet::new();

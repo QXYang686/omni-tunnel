@@ -5,7 +5,7 @@ use russh::ChannelMsg;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::helper;
-use crate::runtime::ShutdownSignal;
+use crate::runtime::CancellationToken;
 use crate::ssh::Connection;
 use crate::ssh::agent::{AgentForwarder, LocalAgentConfig};
 
@@ -26,7 +26,7 @@ pub async fn run(
     local_agent: LocalAgentConfig,
     user: String,
     mut stderr: impl AsyncWrite + Unpin + Send + 'static,
-    mut shutdown: ShutdownSignal,
+    shutdown: CancellationToken,
 ) -> Result<u8> {
     let forwarder = AgentForwarder::load(&identity_files, local_agent)?;
     connection.set_agent_forwarder(forwarder).await?;

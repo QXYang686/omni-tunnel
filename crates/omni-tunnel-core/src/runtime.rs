@@ -3,18 +3,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing::Instrument;
 
 use crate::ssh::Connection;
 
-const INITIAL_RETRY_DELAY: Duration = Duration::from_secs(1);
-const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
-
-pub struct Shutdown {
-    tx: Arc<watch::Sender<bool>>,
-}
+pub use tokio_util::sync::CancellationToken;
 
 /// Receives user-visible runtime events without depending on a particular
 /// frontend. The CLI prints these to stderr; the GUI forwards them to its
@@ -28,48 +22,14 @@ pub trait Reporter: Send + Sync + 'static {
     fn task_finished(&self, _label: &str, _result: &Result<u8, String>) {}
 }
 
-impl Shutdown {
-    pub fn new() -> Self {
-        let (tx, _) = watch::channel(false);
-        Self { tx: Arc::new(tx) }
-    }
+const INITIAL_RETRY_DELAY: Duration = Duration::from_secs(1);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
 
-    pub fn signal(&self) -> ShutdownSignal {
-        ShutdownSignal {
-            rx: self.tx.subscribe(),
-        }
-    }
-
-    pub fn cancel(&self) {
-        let _ = self.tx.send(true);
-    }
-}
-
-impl Default for Shutdown {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[derive(Clone)]
-pub struct ShutdownSignal {
-    rx: watch::Receiver<bool>,
-}
-
-impl ShutdownSignal {
-    pub async fn cancelled(&mut self) {
-        if *self.rx.borrow() {
-            return;
-        }
-        while self.rx.changed().await.is_ok() {
-            if *self.rx.borrow() {
-                return;
-            }
-        }
-    }
-}
-
-pub async fn run_single<F>(connection: Connection, shutdown: Shutdown, task: F) -> Result<u8>
+pub async fn run_single<F>(
+    connection: Connection,
+    shutdown: CancellationToken,
+    task: F,
+) -> Result<u8>
 where
     F: Future<Output = Result<u8>> + Send + 'static,
 {
@@ -79,7 +39,11 @@ where
         .await
 }
 
-async fn run_single_inner<F>(connection: Connection, shutdown: Shutdown, task: F) -> Result<u8>
+async fn run_single_inner<F>(
+    connection: Connection,
+    shutdown: CancellationToken,
+    task: F,
+) -> Result<u8>
 where
     F: Future<Output = Result<u8>> + Send + 'static,
 {
@@ -145,7 +109,7 @@ pub async fn run_persistent<C, CF, S, SF>(
 where
     C: FnMut() -> CF,
     CF: Future<Output = Result<Connection>>,
-    S: FnMut(Connection, ShutdownSignal) -> SF,
+    S: FnMut(Connection, CancellationToken) -> SF,
     SF: Future<Output = Result<u8>> + Send + 'static,
 {
     let ctrl_c = tokio::signal::ctrl_c();
@@ -169,11 +133,12 @@ where
                 Finished(Option<Result<Result<u8>, tokio::task::JoinError>>),
             }
 
-            let shutdown = Shutdown::new();
+            let shutdown = CancellationToken::new();
             let mut tasks = JoinSet::new();
             let connection_span = connection.span();
             tasks.spawn(
-                start(connection.clone(), shutdown.signal()).instrument(connection_span.clone()),
+                start(connection.clone(), shutdown.child_token())
+                    .instrument(connection_span.clone()),
             );
             let closed = connection.wait_closed().instrument(connection_span);
             tokio::pin!(closed);

@@ -20,4 +20,5 @@ serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "io-util", "io-std", "sync", "time", "fs"] }
 toml = "1"
 tracing = "0.1"
+tokio-util = { version = "0.7", features = ["rt"] }
 tracing-subscriber = "0.3"

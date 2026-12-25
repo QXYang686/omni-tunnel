@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use omni_tunnel_core::connect::{ConnectionTarget, connector};
-use omni_tunnel_core::runtime::{self, Reporter, ShutdownSignal};
+use omni_tunnel_core::runtime::{self, CancellationToken, Reporter};
 use omni_tunnel_core::ssh::Connection;
 use tokio::io::AsyncWriteExt;
 
@@ -33,7 +33,7 @@ pub async fn run(
 async fn idle_session(
     connection: Connection,
     user: String,
-    mut shutdown: ShutdownSignal,
+    shutdown: CancellationToken,
 ) -> Result<u8> {
     let mut stderr = tokio::io::stderr();
     let (host, port) = {

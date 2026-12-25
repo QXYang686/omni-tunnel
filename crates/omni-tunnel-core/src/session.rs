@@ -4,7 +4,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::task::JoinSet;
 use tracing::Instrument;
 
-use crate::runtime::ShutdownSignal;
+use crate::runtime::CancellationToken;
 
 enum WriterEvent {
     Data(Vec<u8>),
@@ -25,7 +25,7 @@ pub(crate) async fn run_channel<S, I, O, E>(
     mut stdout: O,
     mut stderr: E,
     resizes: Option<tokio::sync::mpsc::UnboundedReceiver<(u32, u32)>>,
-    mut shutdown: ShutdownSignal,
+    shutdown: CancellationToken,
 ) -> Result<u8>
 where
     S: From<(russh::ChannelId, ChannelMsg)> + Send + Sync + 'static,

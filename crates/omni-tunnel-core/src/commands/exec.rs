@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 
-use crate::runtime::ShutdownSignal;
+use crate::runtime::CancellationToken;
 use crate::session::run_channel;
 use crate::ssh::Connection;
 use crate::stdio::IoStreams;
@@ -11,7 +11,7 @@ pub async fn run(
     connection: Connection,
     command: String,
     io: IoStreams,
-    shutdown: ShutdownSignal,
+    shutdown: CancellationToken,
 ) -> Result<u8> {
     let channel = connection
         .open_session_channel()

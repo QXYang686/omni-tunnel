@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use russh::ChannelMsg;
 
 use crate::helper;
-use crate::runtime::ShutdownSignal;
+use crate::runtime::CancellationToken;
 use crate::ssh::Connection;
 
 /// Feed the remote watchdog until Ctrl-C, connection loss, or watchdog exit.
@@ -18,7 +18,7 @@ pub async fn run(
     connection: Connection,
     interval: u64,
     count: u32,
-    mut shutdown: ShutdownSignal,
+    shutdown: CancellationToken,
 ) -> Result<u8> {
     let command = helper::watchdog_command(interval, count);
     let channel = connection
