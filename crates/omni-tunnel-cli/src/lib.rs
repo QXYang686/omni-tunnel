@@ -4,6 +4,7 @@ pub mod dispatch;
 pub mod logging;
 pub mod reporter;
 pub mod settings;
+mod terminal;
 
 use anyhow::Result;
 

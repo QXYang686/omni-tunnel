@@ -6,7 +6,8 @@ use clap::Args;
 use omni_tunnel_core::commands::profile;
 use omni_tunnel_core::connect::{ConnectionTarget, connector};
 use omni_tunnel_core::runtime::{self, Reporter};
-use omni_tunnel_terminal::ProcessTerminal;
+
+use crate::terminal::ProcessTerminal;
 
 #[derive(Debug, Args)]
 pub struct ProfileArgs {

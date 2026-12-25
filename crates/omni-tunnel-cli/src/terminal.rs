@@ -3,7 +3,7 @@ use omni_tunnel_core::terminal::{RawModeGuard, ResizeEvents, Terminal};
 
 /// Terminal implementation backed by the current process's standard I/O.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct ProcessTerminal;
+pub(crate) struct ProcessTerminal;
 
 impl Terminal for ProcessTerminal {
     fn size(&self) -> (u32, u32) {

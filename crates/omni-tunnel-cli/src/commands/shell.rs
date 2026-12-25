@@ -5,9 +5,9 @@ use clap::Args;
 use omni_tunnel_core::commands::shell;
 use omni_tunnel_core::connect::ConnectionTarget;
 use omni_tunnel_core::stdio::IoStreams;
-use omni_tunnel_terminal::ProcessTerminal;
 
 use super::run_once;
+use crate::terminal::ProcessTerminal;
 
 #[derive(Debug, Args)]
 pub struct ShellArgs {}

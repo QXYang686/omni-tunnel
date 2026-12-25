@@ -155,7 +155,6 @@ be replaced independently:
 - `omni-tunnel-core`: SSH, forwarding, profile runtime, reconnect, SFTP
 - `omni-tunnel-app`: headless state/controller, profile source resolution, and events
 - `omni-tunnel-ui-egui`: the egui/eframe view, tray integration, and the `omni-tunnel-gui` binary
-- `omni-tunnel-terminal`: platform terminal support injected by frontends that expose an interactive shell
 - `omni-tunnel-cli`: the `omni-tunnel` command-line binary
 
 ## Packaging
