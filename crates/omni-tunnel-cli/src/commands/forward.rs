@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use clap::{ArgGroup, Args};
-use omni_tunnel_app::{ConnectionTarget, ForwardRule, Reporter};
+use omni_tunnel_core::commands::forward;
+use omni_tunnel_core::connect::{ConnectionTarget, connector};
+use omni_tunnel_core::runtime::{self, Reporter};
+use omni_tunnel_core::spec::ForwardRule;
 
 #[derive(Debug, Args)]
 #[command(group(
@@ -26,5 +29,19 @@ pub async fn run(
     args: ForwardArgs,
     reporter: Arc<dyn Reporter>,
 ) -> Result<u8> {
-    omni_tunnel_app::operations::forward(target, args.local, args.remote, reporter).await
+    let connect = connector(target.clone());
+    let local = args.local;
+    let remote = args.remote;
+    runtime::run_persistent(
+        connect,
+        move |connection, shutdown| {
+            let local = local.clone();
+            let remote = remote.clone();
+            async move {
+                forward::run(connection, local, remote, tokio::io::stderr(), shutdown).await
+            }
+        },
+        reporter,
+    )
+    .await
 }

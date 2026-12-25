@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 
+use anyhow::{Result, bail};
 use clap::{Args, Parser, Subcommand};
 
-use omni_tunnel_app::JumpHosts;
+use omni_tunnel_core::spec::JumpHosts;
 
 use crate::commands::{
     agent::AgentArgs, exec::ExecArgs, forward::ForwardArgs, internal::InternalArgs,
@@ -86,4 +87,20 @@ pub enum Command {
     /// Internal helper modes used on remote hosts
     #[command(hide = true)]
     Internal(InternalArgs),
+}
+
+pub fn parse_destination(destination: &str) -> Result<(Option<String>, String)> {
+    let (user, host) = match destination.rsplit_once('@') {
+        Some((user, host)) => (Some(user.to_owned()), host),
+        None => (None, destination),
+    };
+
+    if host.is_empty() {
+        bail!("destination host must not be empty");
+    }
+    if host.contains('@') {
+        bail!("invalid destination: {destination}");
+    }
+
+    Ok((user, host.to_owned()))
 }

@@ -152,9 +152,9 @@ The desktop application is split into UI-agnostic crates so the view layer can
 be replaced independently:
 
 - `omni-tunnel-core`: SSH, forwarding, profile runtime, reconnect, SFTP
-- `omni-tunnel-app`: shared SSH use cases, headless state/controller, profile source resolution, and events
+- `omni-tunnel-app`: headless state/controller, profile source resolution, and events
 - `omni-tunnel-ui-egui`: the egui/eframe view, tray integration, and the `omni-tunnel-gui` binary
-- `omni-tunnel-cli`: the `omni-tunnel` command-line binary, built on `omni-tunnel-app`
+- `omni-tunnel-cli`: the `omni-tunnel` command-line binary
 
 ## Packaging
 

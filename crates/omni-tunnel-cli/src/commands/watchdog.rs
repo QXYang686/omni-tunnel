@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use clap::Args;
-use omni_tunnel_app::{ConnectionTarget, Reporter};
+use omni_tunnel_core::commands::watchdog;
+use omni_tunnel_core::connect::{ConnectionTarget, connector};
+use omni_tunnel_core::runtime::{self, Reporter};
 
 #[derive(Debug, Args)]
 pub struct WatchdogArgs {
@@ -21,5 +23,15 @@ pub async fn run(
     args: WatchdogArgs,
     reporter: Arc<dyn Reporter>,
 ) -> Result<u8> {
-    omni_tunnel_app::operations::watchdog(target, args.interval.get(), args.count, reporter).await
+    let connect = connector(target.clone());
+    let interval = args.interval.get();
+    let count = args.count;
+    runtime::run_persistent(
+        connect,
+        move |connection, shutdown| async move {
+            watchdog::run(connection, interval, count, shutdown).await
+        },
+        reporter,
+    )
+    .await
 }
