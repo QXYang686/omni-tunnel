@@ -13,14 +13,16 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use auto_launch::{AutoLaunch, AutoLaunchBuilder};
 use eframe::egui;
-use omni_tunnel_app::{AppController, AppEvent, AppState, ProfileEntry, ProfileState};
+use omni_tunnel_app::{
+    AppController, AppEvent, AppState, LogLevel, LogRecord, ProfileEntry, ProfileState,
+};
 use omni_tunnel_core::commands::profile;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 mod global_view;
 
-const MAX_LOG_LINES: usize = 2000;
+const MAX_LOG_RECORDS: usize = 5000;
 const PROFILE_MENU_PREFIX: &str = "profile:";
 
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -398,7 +400,10 @@ pub struct DesktopApp {
     saved_profiles: Option<PathBuf>,
     enabled_profiles: Vec<PathBuf>,
     source_error: Option<String>,
-    logs: VecDeque<String>,
+    logs: VecDeque<LogRecord>,
+    log_level: LogLevel,
+    log_search: String,
+    log_follow: bool,
     tray: Option<Tray>,
     tray_events: Option<Receiver<TrayAction>>,
     tray_error: Option<String>,
@@ -479,6 +484,97 @@ fn tab_button(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
     .clicked()
 }
 
+fn log_level_color(level: LogLevel) -> egui::Color32 {
+    match level {
+        LogLevel::Trace => egui::Color32::from_rgb(139, 148, 158),
+        LogLevel::Debug => egui::Color32::from_rgb(88, 166, 255),
+        LogLevel::Info => egui::Color32::from_rgb(63, 185, 80),
+        LogLevel::Warn => egui::Color32::from_rgb(210, 153, 34),
+        LogLevel::Error => egui::Color32::from_rgb(248, 81, 73),
+    }
+}
+
+fn log_matches(record: &LogRecord, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    record.message.to_lowercase().contains(query)
+        || record.target.to_lowercase().contains(query)
+        || record
+            .profile
+            .as_deref()
+            .is_some_and(|profile| profile.to_lowercase().contains(query))
+        || record
+            .spans
+            .iter()
+            .any(|span| span.to_lowercase().contains(query))
+        || record.fields.iter().any(|(key, value)| {
+            key.to_lowercase().contains(query) || value.to_lowercase().contains(query)
+        })
+}
+
+fn render_log_row(ui: &mut egui::Ui, record: &LogRecord) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(
+            egui::RichText::new(format!("+{:>7.3}s", record.elapsed.as_secs_f64()))
+                .monospace()
+                .weak(),
+        );
+        ui.label(
+            egui::RichText::new(record.level.label())
+                .monospace()
+                .strong()
+                .color(log_level_color(record.level)),
+        );
+        if let Some(profile) = &record.profile {
+            ui.label(
+                egui::RichText::new(format!("[{profile}]"))
+                    .monospace()
+                    .color(egui::Color32::from_rgb(42, 154, 162)),
+            );
+        }
+        ui.label(egui::RichText::new(&record.target).monospace().weak());
+        if !record.message.is_empty() {
+            ui.label(&record.message);
+        }
+        for span in &record.spans {
+            ui.label(egui::RichText::new(span).monospace().weak());
+        }
+        for (key, value) in &record.fields {
+            ui.label(
+                egui::RichText::new(format!("{key}={value}"))
+                    .monospace()
+                    .weak(),
+            );
+        }
+    });
+}
+
+fn format_log_record(record: &LogRecord) -> String {
+    let mut line = format!(
+        "+{:.3}s {:<5} {}",
+        record.elapsed.as_secs_f64(),
+        record.level.label(),
+        record.target
+    );
+    if let Some(profile) = &record.profile {
+        line.push_str(&format!(" [{profile}]"));
+    }
+    if !record.message.is_empty() {
+        line.push(' ');
+        line.push_str(&record.message);
+    }
+    for span in &record.spans {
+        line.push(' ');
+        line.push_str(span);
+    }
+    for (key, value) in &record.fields {
+        line.push_str(&format!(" {key}={value}"));
+    }
+    line
+}
+
 impl DesktopApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Result<Self> {
         apply_theme(&cc.egui_ctx);
@@ -550,6 +646,9 @@ impl DesktopApp {
             enabled_profiles,
             source_error,
             logs: VecDeque::new(),
+            log_level: LogLevel::Debug,
+            log_search: String::new(),
+            log_follow: true,
             tray,
             tray_events,
             tray_error,
@@ -558,10 +657,10 @@ impl DesktopApp {
             start_hidden,
         };
         if let Some(error) = app.source_error.clone() {
-            app.push_log(&format!("failed to load profiles: {error}"));
+            app.push_message(LogLevel::Error, format!("failed to load profiles: {error}"));
         }
         for error in startup_errors {
-            app.push_log(&error);
+            app.push_message(LogLevel::Error, error);
         }
         if app.source_error.is_none() {
             app.persist_settings();
@@ -569,13 +668,15 @@ impl DesktopApp {
         Ok(app)
     }
 
-    fn push_log(&mut self, line: &str) {
-        for line in line.lines() {
-            self.logs.push_back(line.to_owned());
-        }
-        while self.logs.len() > MAX_LOG_LINES {
+    fn push_record(&mut self, record: LogRecord) {
+        self.logs.push_back(record);
+        while self.logs.len() > MAX_LOG_RECORDS {
             self.logs.pop_front();
         }
+    }
+
+    fn push_message(&mut self, level: LogLevel, message: impl Into<String>) {
+        self.push_record(LogRecord::new(level, "omni_tunnel_ui_egui", message));
     }
 
     fn persist_settings(&mut self) {
@@ -584,16 +685,19 @@ impl DesktopApp {
             enabled_profiles: self.enabled_profiles.clone(),
         };
         if let Err(err) = save_settings(&settings) {
-            self.push_log(&format!("failed to save GUI settings: {err:#}"));
+            self.push_message(
+                LogLevel::Error,
+                format!("failed to save GUI settings: {err:#}"),
+            );
         }
     }
 
     fn start_profile(&mut self, path: &Path) {
         if let Err(err) = self.controller.start_profile(path) {
-            self.push_log(&format!(
-                "failed to start profile {}: {err:#}",
-                path.display()
-            ));
+            self.push_message(
+                LogLevel::Error,
+                format!("failed to start profile {}: {err:#}", path.display()),
+            );
         }
     }
 
@@ -605,7 +709,7 @@ impl DesktopApp {
         let source = self.profiles_source.trim().to_owned();
         if source.is_empty() {
             self.source_error = Some("profiles source is empty".to_owned());
-            self.push_log("profiles source is empty");
+            self.push_message(LogLevel::Error, "profiles source is empty");
             return;
         }
         match profile::load_set(Path::new(&source)) {
@@ -622,13 +726,19 @@ impl DesktopApp {
                 );
                 self.source_error = None;
                 self.saved_profiles = Some(PathBuf::from(&source));
-                self.push_log(&format!("loaded {count} profile(s) from {source}"));
+                self.push_message(
+                    LogLevel::Info,
+                    format!("loaded {count} profile(s) from {source}"),
+                );
                 self.persist_settings();
             }
             Err(err) => {
                 let message = format!("{err:#}");
                 self.source_error = Some(message.clone());
-                self.push_log(&format!("failed to load profiles: {message}"));
+                self.push_message(
+                    LogLevel::Error,
+                    format!("failed to load profiles: {message}"),
+                );
             }
         }
     }
@@ -661,13 +771,7 @@ impl DesktopApp {
 
         while let Some(event) = self.controller.try_recv_event() {
             match event {
-                AppEvent::Log { profile, line } => {
-                    if let Some(name) = profile {
-                        self.push_log(&format!("[{name}] {line}"));
-                    } else {
-                        self.push_log(&line);
-                    }
-                }
+                AppEvent::Log(record) => self.push_record(record),
                 AppEvent::StateChanged => {}
             }
         }
@@ -774,14 +878,17 @@ impl DesktopApp {
         });
         if let Err(err) = result {
             tray.autostart.set_checked(!requested);
-            self.push_log(&format!("{err:#}"));
+            self.push_message(LogLevel::Error, format!("{err:#}"));
         } else {
             tray.autostart_checked = requested;
-            self.push_log(if requested {
-                "enabled start at login"
-            } else {
-                "disabled start at login"
-            });
+            self.push_message(
+                LogLevel::Info,
+                if requested {
+                    "enabled start at login"
+                } else {
+                    "disabled start at login"
+                },
+            );
         }
     }
 
@@ -794,6 +901,10 @@ impl DesktopApp {
         let mut pick_file_clicked = false;
         let mut pick_folder_clicked = false;
         let mut clear_logs = false;
+        let mut copy_logs = false;
+        let mut log_level = self.log_level;
+        let mut log_search = self.log_search.clone();
+        let mut log_follow = self.log_follow;
         let mut profile_actions: Vec<(PathBuf, bool)> = Vec::new();
         let mut profiles_source = self.profiles_source.clone();
         let source_error = self.source_error.clone();
@@ -960,23 +1071,79 @@ impl DesktopApp {
             }
             Page::Logs => {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(egui::RichText::new("Logs").strong().size(16.0));
+                        ui.separator();
+                        ui.label(egui::RichText::new("Level").weak());
+                        for level in [
+                            LogLevel::Trace,
+                            LogLevel::Debug,
+                            LogLevel::Info,
+                            LogLevel::Warn,
+                            LogLevel::Error,
+                        ] {
+                            if tab_button(ui, log_level == level, level.label()) {
+                                log_level = level;
+                            }
+                        }
+                        ui.separator();
+                        ui.add(
+                            egui::TextEdit::singleline(&mut log_search)
+                                .hint_text("filter message, target, span, field…")
+                                .desired_width(230.0),
+                        );
+                        ui.checkbox(&mut log_follow, "Follow");
+                        if ui.button("Copy").clicked() {
+                            copy_logs = true;
+                        }
                         if ui.button("Clear").clicked() {
                             clear_logs = true;
                         }
                     });
                     ui.separator();
+                    let query = log_search.trim().to_lowercase();
+                    let total = self.logs.len();
+                    let mut shown = 0usize;
                     egui::ScrollArea::vertical()
-                        .stick_to_bottom(true)
+                        .stick_to_bottom(log_follow)
                         .show(ui, |ui| {
-                            if self.logs.is_empty() {
-                                ui.label("No logs yet.");
+                            let mut any = false;
+                            for record in &self.logs {
+                                if record.level < log_level || !log_matches(record, &query) {
+                                    continue;
+                                }
+                                any = true;
+                                shown += 1;
+                                render_log_row(ui, record);
                             }
-                            for line in &self.logs {
-                                ui.monospace(line);
+                            if !any {
+                                ui.label(if total == 0 {
+                                    "No logs yet."
+                                } else {
+                                    "No logs match the current filter."
+                                });
                             }
                         });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("{shown} / {total} events"))
+                                .weak()
+                                .small(),
+                        );
+                    });
+                    if copy_logs {
+                        let text = self
+                            .logs
+                            .iter()
+                            .filter(|record| {
+                                record.level >= log_level && log_matches(record, &query)
+                            })
+                            .map(format_log_record)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        ui.ctx().copy_text(text);
+                    }
                 });
             }
         }
@@ -984,6 +1151,16 @@ impl DesktopApp {
         if clear_logs {
             self.logs.clear();
         }
+        if log_level != self.log_level {
+            match self.controller.set_log_level(log_level) {
+                Ok(()) => self.log_level = log_level,
+                Err(err) => {
+                    self.push_message(LogLevel::Error, format!("failed to set log level: {err:#}"))
+                }
+            }
+        }
+        self.log_search = log_search;
+        self.log_follow = log_follow;
         self.profiles_source = profiles_source;
         if pick_file_clicked {
             if let Some(path) = pick_profile_file(&self.profiles_source) {

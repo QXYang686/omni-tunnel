@@ -128,8 +128,11 @@ dotted, `web` dash-dot), while line colors distinguish individual connections.
 Shared jump hosts are drawn once.
 
 Profile source configuration and the profile list live on the `Profiles source`
-page, alongside the file picker buttons. Logs have their own `Logs` page. The
-interface and the topology view follow the system light/dark theme.
+page, alongside the file picker buttons. Logs have their own `Logs` page,
+which renders structured tracing events with time, level, target, span, and
+field context. The page supports level and text filtering, copying the
+filtered output, tailing, and changing the tracing capture level at runtime.
+The interface and the topology view follow the system light/dark theme.
 
 The window lists every discovered profile and can start and stop each profile
 individually. In the tray menu, each profile has its own check item: it is

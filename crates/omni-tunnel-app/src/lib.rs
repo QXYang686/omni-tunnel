@@ -13,8 +13,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use omni_tunnel_core::commands::profile::{self, ConnectionConfig, ProfileIo, TaskSpec};
@@ -24,11 +25,13 @@ use omni_tunnel_core::spec::{ForwardRule, ProxyProtocol};
 use omni_tunnel_core::stdio::IoStreams;
 use tokio::io::AsyncWrite;
 use tokio::sync::mpsc;
+use tracing::field::{Field, Visit};
 use tracing::level_filters::LevelFilter;
+use tracing::{Event, Subscriber};
 use tracing_subscriber::filter::Targets;
-use tracing_subscriber::fmt::MakeWriter;
-use tracing_subscriber::fmt::format::FmtSpan;
+use tracing_subscriber::layer::{Context as LayerContext, Layer};
 use tracing_subscriber::prelude::*;
+use tracing_subscriber::registry::LookupSpan;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileEntry {
@@ -151,50 +154,214 @@ pub struct AppState {
     pub profiles: Vec<ProfileState>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LogLevel {
+    Trace,
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+impl LogLevel {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Trace => "TRACE",
+            Self::Debug => "DEBUG",
+            Self::Info => "INFO",
+            Self::Warn => "WARN",
+            Self::Error => "ERROR",
+        }
+    }
+
+    fn as_level_filter(self) -> LevelFilter {
+        match self {
+            Self::Trace => LevelFilter::TRACE,
+            Self::Debug => LevelFilter::DEBUG,
+            Self::Info => LevelFilter::INFO,
+            Self::Warn => LevelFilter::WARN,
+            Self::Error => LevelFilter::ERROR,
+        }
+    }
+
+    fn from_tracing(level: &tracing::Level) -> Self {
+        match *level {
+            tracing::Level::TRACE => Self::Trace,
+            tracing::Level::DEBUG => Self::Debug,
+            tracing::Level::INFO => Self::Info,
+            tracing::Level::WARN => Self::Warn,
+            tracing::Level::ERROR => Self::Error,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct LogRecord {
+    /// Time elapsed since the controller (and tracing subscriber) started.
+    pub elapsed: Duration,
+    pub level: LogLevel,
+    pub target: String,
+    pub message: String,
+    pub fields: Vec<(String, String)>,
+    pub spans: Vec<String>,
+    pub profile: Option<String>,
+}
+
+impl LogRecord {
+    pub fn new(level: LogLevel, target: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            elapsed: elapsed_since_start(),
+            level,
+            target: target.into(),
+            message: message.into(),
+            fields: Vec::new(),
+            spans: Vec::new(),
+            profile: None,
+        }
+    }
+
+    pub fn with_profile(mut self, profile: Option<String>) -> Self {
+        self.profile = profile;
+        self
+    }
+}
+
+fn elapsed_since_start() -> Duration {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed()
+}
+
 #[derive(Clone, Debug)]
 pub enum AppEvent {
-    Log {
-        profile: Option<String>,
-        line: String,
-    },
+    Log(LogRecord),
     StateChanged,
 }
 
-struct EventWriter {
+fn log_filter(level: LogLevel) -> Targets {
+    Targets::new()
+        .with_default(LevelFilter::WARN)
+        .with_target("omni_tunnel_core", level.as_level_filter())
+        .with_target("omni_tunnel_app", level.as_level_filter())
+        .with_target("omni_tunnel_ui_egui", level.as_level_filter())
+}
+
+struct StructuredLogLayer {
     events: mpsc::UnboundedSender<AppEvent>,
 }
 
-impl EventWriter {
-    fn send(&self, bytes: &[u8]) {
-        let text = String::from_utf8_lossy(bytes);
-        let text = text.trim_end_matches(['\r', '\n']);
-        if !text.is_empty() {
-            let _ = self.events.send(AppEvent::Log {
-                profile: None,
-                line: text.to_owned(),
+#[derive(Clone, Default)]
+struct SpanLogFields {
+    fields: Vec<(String, String)>,
+}
+
+#[derive(Default)]
+struct FieldVisitor {
+    message: Option<String>,
+    fields: Vec<(String, String)>,
+}
+
+impl FieldVisitor {
+    fn record_field(&mut self, field: &Field, value: String) {
+        if field.name() == "message" {
+            self.message = Some(value);
+        } else {
+            self.fields.push((field.name().to_owned(), value));
+        }
+    }
+}
+
+impl Visit for FieldVisitor {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        self.record_field(field, format!("{value:?}"));
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.record_field(field, value.to_owned());
+    }
+
+    fn record_i64(&mut self, field: &Field, value: i64) {
+        self.record_field(field, value.to_string());
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        self.record_field(field, value.to_string());
+    }
+
+    fn record_f64(&mut self, field: &Field, value: f64) {
+        self.record_field(field, value.to_string());
+    }
+
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        self.record_field(field, value.to_string());
+    }
+
+    fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
+        self.record_field(field, value.to_string());
+    }
+}
+
+impl<S> Layer<S> for StructuredLogLayer
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    fn on_new_span(
+        &self,
+        attrs: &tracing::span::Attributes<'_>,
+        id: &tracing::span::Id,
+        ctx: LayerContext<'_, S>,
+    ) {
+        let mut visitor = FieldVisitor::default();
+        attrs.record(&mut visitor);
+        if let Some(span) = ctx.span(id) {
+            span.extensions_mut().insert(SpanLogFields {
+                fields: visitor.fields,
             });
         }
     }
+
+    fn on_event(&self, event: &Event<'_>, ctx: LayerContext<'_, S>) {
+        let mut visitor = FieldVisitor::default();
+        event.record(&mut visitor);
+        let spans: Vec<String> = ctx
+            .event_scope(event)
+            .map(|scope| {
+                scope
+                    .from_root()
+                    .map(|span| {
+                        let fields = span
+                            .extensions()
+                            .get::<SpanLogFields>()
+                            .map(|fields| fields.fields.clone())
+                            .unwrap_or_default();
+                        format_span(span.name(), &fields)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let metadata = event.metadata();
+        let record = LogRecord {
+            elapsed: elapsed_since_start(),
+            level: LogLevel::from_tracing(metadata.level()),
+            target: metadata.target().to_owned(),
+            message: visitor.message.unwrap_or_default(),
+            fields: visitor.fields,
+            spans,
+            profile: None,
+        };
+        let _ = self.events.send(AppEvent::Log(record));
+    }
 }
 
-impl io::Write for EventWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.send(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> MakeWriter<'a> for EventWriter {
-    type Writer = EventWriter;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        Self {
-            events: self.events.clone(),
-        }
+fn format_span(name: &str, fields: &[(String, String)]) -> String {
+    if fields.is_empty() {
+        name.to_owned()
+    } else {
+        let fields = fields
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{name}{{{fields}}}")
     }
 }
 
@@ -218,10 +385,10 @@ impl AsyncWrite for LogWriter {
         let text = String::from_utf8_lossy(buf);
         let text = text.trim_end_matches(['\r', '\n']);
         if !text.is_empty() {
-            let _ = self.events.send(AppEvent::Log {
-                profile: Some(self.profile.clone()),
-                line: format!("[task output] {text}"),
-            });
+            let _ = self.events.send(AppEvent::Log(
+                LogRecord::new(LogLevel::Info, "task", format!("[task output] {text}"))
+                    .with_profile(Some(self.profile.clone())),
+            ));
         }
         Poll::Ready(Ok(buf.len()))
     }
@@ -277,12 +444,12 @@ impl EventReporter {
             .any(|profile| profile.path == self.path && profile.session_id == self.session_id)
     }
 
-    fn log(&self, message: String) {
+    fn log(&self, level: LogLevel, message: String) {
         if self.is_current() {
-            let _ = self.events.send(AppEvent::Log {
-                profile: Some(self.name.clone()),
-                line: message,
-            });
+            let _ = self.events.send(AppEvent::Log(
+                LogRecord::new(level, "omni_tunnel_app", message)
+                    .with_profile(Some(self.name.clone())),
+            ));
         }
     }
 }
@@ -303,10 +470,13 @@ impl Reporter for EventReporter {
                 task.running = false;
             }
         });
-        self.log(format!(
-            "connection lost; reconnecting in {:.1}s",
-            delay.as_secs_f64()
-        ));
+        self.log(
+            LogLevel::Warn,
+            format!(
+                "connection lost; reconnecting in {:.1}s",
+                delay.as_secs_f64()
+            ),
+        );
     }
 
     fn reconnected(&self) {
@@ -320,7 +490,7 @@ impl Reporter for EventReporter {
         self.update_profile(|profile| {
             profile.last_error = Some(format!("{error:#}"));
         });
-        self.log(format!("reconnect failed: {error:#}"));
+        self.log(LogLevel::Warn, format!("reconnect failed: {error:#}"));
     }
 
     fn task_started(&self, label: &str, kind: &str) {
@@ -367,6 +537,7 @@ pub struct AppController {
     ops: Mutex<()>,
     events: mpsc::UnboundedSender<AppEvent>,
     event_rx: mpsc::UnboundedReceiver<AppEvent>,
+    log_filter: tracing_subscriber::reload::Handle<Targets, tracing_subscriber::Registry>,
     next_session_id: AtomicU64,
 }
 
@@ -376,23 +547,15 @@ impl AppController {
         let runtime = tokio::runtime::Runtime::new().context("failed to start async runtime")?;
         let state = Arc::new(Mutex::new(AppState::default()));
 
-        let filter = Targets::new()
-            .with_default(LevelFilter::WARN)
-            .with_target("omni_tunnel_core", LevelFilter::DEBUG)
-            .with_target("omni_tunnel_app", LevelFilter::DEBUG)
-            .with_target("omni_tunnel_ui_egui", LevelFilter::DEBUG);
+        let (filter, log_filter): (
+            _,
+            tracing_subscriber::reload::Handle<Targets, tracing_subscriber::Registry>,
+        ) = tracing_subscriber::reload::Layer::new(log_filter(LogLevel::Debug));
         let _ = tracing_subscriber::registry()
             .with(filter)
-            .with(
-                tracing_subscriber::fmt::layer()
-                    .with_ansi(false)
-                    .with_target(true)
-                    .with_thread_ids(true)
-                    .with_span_events(FmtSpan::NEW | FmtSpan::CLOSE)
-                    .with_writer(EventWriter {
-                        events: events.clone(),
-                    }),
-            )
+            .with(StructuredLogLayer {
+                events: events.clone(),
+            })
             .try_init();
 
         Ok(Self {
@@ -402,9 +565,17 @@ impl AppController {
             ops: Mutex::new(()),
             events,
             event_rx,
+            log_filter,
             // 0 means "no session"; real session ids start at 1.
             next_session_id: AtomicU64::new(1),
         })
+    }
+
+    /// Change the tracing level for omni-tunnel's own targets at runtime.
+    pub fn set_log_level(&self, level: LogLevel) -> Result<()> {
+        self.log_filter
+            .modify(|filter| *filter = log_filter(level))
+            .context("failed to update the tracing log level")
     }
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, AppState> {

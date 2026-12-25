@@ -31,10 +31,25 @@ fn main() -> anyhow::Result<()> {
     loop {
         while let Some(event) = controller.try_recv_event() {
             match event {
-                AppEvent::Log { profile, line } => match profile {
-                    Some(profile) => println!("LOG [{profile}] {line}"),
-                    None => println!("LOG {line}"),
-                },
+                AppEvent::Log(record) => {
+                    let mut line = format!(
+                        "LOG +{:.3}s {:<5} {} {}",
+                        record.elapsed.as_secs_f64(),
+                        record.level.label(),
+                        record.target,
+                        record.message
+                    );
+                    if let Some(profile) = &record.profile {
+                        line.push_str(&format!(" [{profile}]"));
+                    }
+                    for (key, value) in &record.fields {
+                        line.push_str(&format!(" {key}={value}"));
+                    }
+                    for span in &record.spans {
+                        line.push_str(&format!(" {span}"));
+                    }
+                    println!("{}", line.trim_end());
+                }
                 AppEvent::StateChanged => {}
             }
         }
