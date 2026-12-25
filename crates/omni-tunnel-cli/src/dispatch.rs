@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use omni_tunnel_core::runtime::Reporter;
+use omni_tunnel_app::Reporter;
 
 use crate::cli::Command;
 use crate::commands;

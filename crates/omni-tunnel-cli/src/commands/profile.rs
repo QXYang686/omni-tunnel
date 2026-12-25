@@ -3,9 +3,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use clap::Args;
-use omni_tunnel_core::commands::profile;
-use omni_tunnel_core::connect::{ConnectionTarget, connector};
-use omni_tunnel_core::runtime::{self, Reporter};
+use omni_tunnel_app::{ConnectionTarget, ProfileConfig, Reporter};
 
 #[derive(Debug, Args)]
 pub struct ProfileArgs {
@@ -22,23 +20,8 @@ pub struct ProfileArgs {
 pub async fn run(
     target: &ConnectionTarget,
     user: String,
-    profile_config: profile::ProfileConfig,
+    profile_config: ProfileConfig,
     reporter: Arc<dyn Reporter>,
 ) -> Result<u8> {
-    let connect = connector(target.clone());
-    let tasks = profile_config.tasks;
-    let profile_io = profile::ProfileIo::stdio();
-    let profile_reporter = reporter.clone();
-    runtime::run_persistent(
-        connect,
-        move |connection, shutdown| {
-            let tasks = tasks.clone();
-            let user = user.clone();
-            let io = profile_io.clone();
-            let reporter = profile_reporter.clone();
-            async move { profile::run(connection, tasks, user, io, reporter, shutdown).await }
-        },
-        reporter,
-    )
-    .await
+    omni_tunnel_app::operations::profile(target, &user, profile_config, reporter).await
 }

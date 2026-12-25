@@ -3292,7 +3292,7 @@ dependencies = [
  "anyhow",
  "clap",
  "libc",
- "omni-tunnel-core",
+ "omni-tunnel-app",
  "tokio",
  "tracing",
  "tracing-subscriber",

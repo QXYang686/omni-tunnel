@@ -10,7 +10,8 @@
 //!
 //! The crate also resolves profile sources (a profile file, a manifest, or a
 //! directory of profiles) so that view layers do not need to know the on-disk
-//! layout.
+//! layout, and exposes the connection use cases shared by the command-line and
+//! desktop frontends.
 
 mod controller;
 mod logging;
@@ -18,6 +19,16 @@ mod profile_source;
 mod state;
 mod topology;
 
+pub mod connection;
+pub mod operations;
+pub mod sftp;
+
+pub use connection::{ConnectOptions, ResolvedConnection, resolve_connection};
 pub use controller::AppController;
+pub use omni_tunnel_core::commands::profile::ProfileConfig;
+pub use omni_tunnel_core::connect::ConnectionTarget;
+pub use omni_tunnel_core::runtime::Reporter;
+pub use omni_tunnel_core::spec::{ForwardRule, JumpHosts};
+pub use omni_tunnel_core::ssh::agent::LocalAgentConfig;
 pub use profile_source::load_profile_source;
 pub use state::*;

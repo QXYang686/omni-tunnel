@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use omni_tunnel_core::runtime::Reporter;
+use omni_tunnel_app::Reporter;
 
 pub struct StderrReporter;
 
