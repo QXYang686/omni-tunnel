@@ -30,6 +30,8 @@ struct GuiSettings {
     profiles: Option<PathBuf>,
     #[serde(default)]
     enabled_profiles: Vec<PathBuf>,
+    #[serde(default)]
+    ui_fonts: Vec<PathBuf>,
 }
 
 fn settings_file() -> Option<PathBuf> {
@@ -399,6 +401,7 @@ pub struct DesktopApp {
     profiles_source: String,
     saved_profiles: Option<PathBuf>,
     enabled_profiles: Vec<PathBuf>,
+    ui_fonts: Vec<PathBuf>,
     source_error: Option<String>,
     logs: VecDeque<LogRecord>,
     log_level: LogLevel,
@@ -451,7 +454,7 @@ fn apply_theme(ctx: &egui::Context) {
     ctx.set_visuals_of(egui::Theme::Light, light);
 }
 
-fn cjk_font_candidates() -> Vec<PathBuf> {
+fn default_fallback_fonts() -> Vec<PathBuf> {
     #[allow(unused_mut)]
     let mut candidates = Vec::new();
 
@@ -462,9 +465,15 @@ fn cjk_font_candidates() -> Vec<PathBuf> {
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
         let fonts = windows.join("Fonts");
         candidates.extend(
-            ["msyh.ttc", "msyh.ttf", "simhei.ttf", "simsun.ttc"]
-                .into_iter()
-                .map(|name| fonts.join(name)),
+            [
+                "arialuni.ttf",
+                "msyh.ttc",
+                "msyh.ttf",
+                "simhei.ttf",
+                "simsun.ttc",
+            ]
+            .into_iter()
+            .map(|name| fonts.join(name)),
         );
     }
 
@@ -472,6 +481,7 @@ fn cjk_font_candidates() -> Vec<PathBuf> {
     {
         candidates.extend(
             [
+                "/Library/Fonts/Arial Unicode.ttf",
                 "/System/Library/Fonts/PingFang.ttc",
                 "/System/Library/Fonts/STHeiti Light.ttc",
                 "/System/Library/Fonts/Hiragino Sans GB.ttc",
@@ -498,24 +508,49 @@ fn cjk_font_candidates() -> Vec<PathBuf> {
     candidates
 }
 
-fn install_cjk_font(ctx: &egui::Context) {
-    for path in cjk_font_candidates() {
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        let mut fonts = egui::FontDefinitions::default();
-        let name = "cjk-fallback".to_owned();
-        fonts
-            .font_data
-            .insert(name.clone(), Arc::new(egui::FontData::from_owned(bytes)));
-        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-            fonts.families.entry(family).or_default().push(name.clone());
+fn add_fallback_font(fonts: &mut egui::FontDefinitions, path: &Path, index: usize) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    let name = format!("fallback-{index}");
+    fonts
+        .font_data
+        .insert(name.clone(), Arc::new(egui::FontData::from_owned(bytes)));
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        fonts.families.entry(family).or_default().push(name.clone());
+    }
+    true
+}
+
+fn install_fallback_fonts(ctx: &egui::Context, configured: &[PathBuf]) {
+    let mut fonts = egui::FontDefinitions::default();
+    let mut installed = 0usize;
+
+    for path in configured {
+        if add_fallback_font(&mut fonts, path, installed) {
+            installed += 1;
+            tracing::info!(font = %path.display(), "installed configured fallback font");
+        } else {
+            tracing::warn!(font = %path.display(), "configured fallback font could not be loaded");
         }
-        ctx.set_fonts(fonts);
-        tracing::info!(font = %path.display(), "installed CJK fallback font");
+    }
+
+    // One platform default fallback is enough for the common localized OS
+    // messages; additional scripts can be supplied through `ui_fonts` without
+    // changing the font-loading code.
+    for path in default_fallback_fonts() {
+        if add_fallback_font(&mut fonts, &path, installed) {
+            installed += 1;
+            tracing::info!(font = %path.display(), "installed platform fallback font");
+            break;
+        }
+    }
+
+    if installed == 0 {
+        tracing::warn!("no fallback fonts found; some non-Latin text may not render");
         return;
     }
-    tracing::warn!("no CJK fallback font found; non-Latin text may not render");
+    ctx.set_fonts(fonts);
 }
 
 fn tab_button(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
@@ -646,10 +681,11 @@ impl DesktopApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Result<Self> {
         apply_theme(&cc.egui_ctx);
         let controller = AppController::new()?;
-        install_cjk_font(&cc.egui_ctx);
         let settings = load_settings();
+        install_fallback_fonts(&cc.egui_ctx, &settings.ui_fonts);
         let profiles_source = initial_profiles_source(&settings);
         let mut saved_profiles = settings.profiles.clone();
+        let ui_fonts = settings.ui_fonts.clone();
         let mut enabled_profiles = settings.enabled_profiles.clone();
         enabled_profiles.sort();
         enabled_profiles.dedup();
@@ -712,6 +748,7 @@ impl DesktopApp {
             profiles_source,
             saved_profiles,
             enabled_profiles,
+            ui_fonts,
             source_error,
             logs: VecDeque::new(),
             log_level: LogLevel::Debug,
@@ -751,6 +788,7 @@ impl DesktopApp {
         let settings = GuiSettings {
             profiles: self.saved_profiles.clone(),
             enabled_profiles: self.enabled_profiles.clone(),
+            ui_fonts: self.ui_fonts.clone(),
         };
         if let Err(err) = save_settings(&settings) {
             self.push_message(

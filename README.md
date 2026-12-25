@@ -132,10 +132,13 @@ page, alongside the file picker buttons. Logs have their own `Logs` page,
 which renders structured tracing events with time, level, target, span, and
 field context. The page supports level and text filtering, copying the
 filtered output, tailing, and changing the tracing capture level at runtime.
-The interface and the topology view follow the system light/dark theme.
-On Windows the GUI loads a system CJK fallback font (Microsoft YaHei or
-another installed CJK font) so localized system error messages render
-correctly.
+The interface and the topology view follow the system light/dark theme. The
+GUI uses egui's default Latin fonts plus a platform fallback font (Arial
+Unicode or Microsoft YaHei on Windows, PingFang on macOS, Noto/WQY on Linux)
+so localized system messages and CJK text render correctly. Additional
+fallback fonts for other scripts can be listed under `ui_fonts` in the same
+`gui.toml` settings file; they are loaded for both proportional and monospace
+text without code changes.
 
 The window lists every discovered profile and can start and stop each profile
 individually. In the tray menu, each profile has its own check item: it is
