@@ -1,0 +1,13 @@
+[package]
+name = "omni-tunnel-terminal"
+version.workspace = true
+edition.workspace = true
+description = "Platform terminal support for omni-tunnel frontends"
+
+[dependencies]
+anyhow.workspace = true
+omni-tunnel-core = { path = "../omni-tunnel-core" }
+tokio.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

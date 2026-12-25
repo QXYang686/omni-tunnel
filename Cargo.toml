@@ -4,6 +4,7 @@ members = [
     "crates/omni-tunnel-cli",
     "crates/omni-tunnel-app",
     "crates/omni-tunnel-ui-egui",
+    "crates/omni-tunnel-terminal",
 ]
 resolver = "2"
 

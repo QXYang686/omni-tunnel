@@ -10,7 +10,7 @@ use crate::connect::ConnectionTarget;
 use crate::spec::{ForwardRule, JumpHosts};
 use crate::ssh::agent::LocalAgentConfig;
 use crate::stdio::IoStreams;
-use crate::terminal::Console;
+use crate::terminal::Terminal;
 
 mod run;
 pub use run::run;
@@ -23,29 +23,33 @@ pub type StderrFactory = Arc<dyn Fn() -> Box<dyn AsyncWrite + Unpin + Send> + Se
 
 /// Supplies the task-local I/O used by profile tasks.
 ///
-/// The CLI uses the process stdio and stderr. The GUI can supply empty stdin
-/// and writers that forward captured output to its log view.
+/// The CLI uses the process stdio, stderr, and a local terminal. The GUI can
+/// supply empty stdin, log writers, and no local terminal.
 #[derive(Clone)]
 pub struct ProfileIo {
     stdio: IoStreamsFactory,
     stderr: StderrFactory,
-    use_console: bool,
+    terminal: Option<Arc<dyn Terminal>>,
 }
 
 impl ProfileIo {
-    pub fn stdio() -> Self {
+    pub fn stdio(terminal: Option<Arc<dyn Terminal>>) -> Self {
         Self {
             stdio: Arc::new(IoStreams::stdio),
             stderr: Arc::new(|| Box::new(tokio::io::stderr())),
-            use_console: true,
+            terminal,
         }
     }
 
-    pub fn new(stdio: IoStreamsFactory, stderr: StderrFactory, use_console: bool) -> Self {
+    pub fn new(
+        stdio: IoStreamsFactory,
+        stderr: StderrFactory,
+        terminal: Option<Arc<dyn Terminal>>,
+    ) -> Self {
         Self {
             stdio,
             stderr,
-            use_console,
+            terminal,
         }
     }
 
@@ -57,8 +61,8 @@ impl ProfileIo {
         (self.stderr)()
     }
 
-    fn console(&self) -> Option<Console> {
-        self.use_console.then_some(Console)
+    fn terminal(&self) -> Option<Arc<dyn Terminal>> {
+        self.terminal.clone()
     }
 }
 

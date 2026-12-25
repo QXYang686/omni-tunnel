@@ -12,6 +12,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 omni-tunnel-core = { path = "../omni-tunnel-core" }
+omni-tunnel-terminal = { path = "../omni-tunnel-terminal" }
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

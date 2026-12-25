@@ -44,7 +44,7 @@ pub async fn run(
                         shell::run(
                             task_connection,
                             task_io.make_stdio(),
-                            task_io.console(),
+                            task_io.terminal(),
                             signal,
                         )
                         .await

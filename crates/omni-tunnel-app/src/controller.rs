@@ -370,7 +370,7 @@ fn profile_io(events: mpsc::UnboundedSender<AppEvent>, profile: String) -> Profi
     });
     let stderr: profile::StderrFactory =
         Arc::new(move || Box::new(LogWriter::new(events.clone(), profile.clone())));
-    ProfileIo::new(stdio, stderr, false)
+    ProfileIo::new(stdio, stderr, None)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -3293,6 +3293,7 @@ dependencies = [
  "clap",
  "libc",
  "omni-tunnel-core",
+ "omni-tunnel-terminal",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -3303,13 +3304,22 @@ name = "omni-tunnel-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "libc",
  "russh",
  "serde",
  "tokio",
  "tokio-util",
  "toml",
  "tracing",
+]
+
+[[package]]
+name = "omni-tunnel-terminal"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "omni-tunnel-core",
+ "tokio",
 ]
 
 [[package]]

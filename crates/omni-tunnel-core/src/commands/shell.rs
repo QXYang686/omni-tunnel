@@ -1,10 +1,12 @@
+use std::sync::Arc;
+
 use anyhow::{Context, Result};
 
 use crate::runtime::CancellationToken;
 use crate::session::run_channel;
 use crate::ssh::Connection;
 use crate::stdio::IoStreams;
-use crate::terminal::Console;
+use crate::terminal::Terminal;
 
 /// Start an interactive shell, using a PTY when available, and return its exit
 /// code.
@@ -12,7 +14,7 @@ use crate::terminal::Console;
 pub async fn run(
     connection: Connection,
     io: IoStreams,
-    terminal: Option<Console>,
+    terminal: Option<Arc<dyn Terminal>>,
     shutdown: CancellationToken,
 ) -> Result<u8> {
     let channel = connection
@@ -22,7 +24,7 @@ pub async fn run(
 
     let (cols, rows) = terminal
         .as_ref()
-        .map(|console| console.size())
+        .map(|terminal| terminal.size())
         .unwrap_or((80, 24));
     let term = std::env::var("TERM").unwrap_or_else(|_| "xterm".to_owned());
     channel
@@ -37,12 +39,12 @@ pub async fn run(
     let (reader, writer) = channel.split();
     let mut resize_events = terminal
         .as_ref()
-        .and_then(|console| console.resize_events());
+        .and_then(|terminal| terminal.resize_events());
     let resizes = resize_events
         .as_mut()
         .and_then(|events| events.take_receiver());
     let raw = match terminal {
-        Some(console) => console.enable_raw()?,
+        Some(terminal) => terminal.enable_raw()?,
         None => None,
     };
     let IoStreams {

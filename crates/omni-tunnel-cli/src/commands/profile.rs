@@ -6,6 +6,7 @@ use clap::Args;
 use omni_tunnel_core::commands::profile;
 use omni_tunnel_core::connect::{ConnectionTarget, connector};
 use omni_tunnel_core::runtime::{self, Reporter};
+use omni_tunnel_terminal::ProcessTerminal;
 
 #[derive(Debug, Args)]
 pub struct ProfileArgs {
@@ -33,7 +34,7 @@ pub async fn run(
 ) -> Result<u8> {
     let connect = connector(target.clone());
     let tasks = profile_config.tasks;
-    let profile_io = profile::ProfileIo::stdio();
+    let profile_io = profile::ProfileIo::stdio(Some(Arc::new(ProcessTerminal)));
     let profile_reporter = reporter.clone();
     runtime::run_persistent(
         connect,
