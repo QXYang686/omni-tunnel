@@ -574,11 +574,11 @@ impl DesktopApp {
                 egui::CentralPanel::default().show(ui, |ui| {
                     ui.label(egui::RichText::new("Profiles source").strong().size(16.0));
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label("Profiles source:");
                         ui.add(
                             egui::TextEdit::singleline(&mut profiles_source)
-                                .desired_width((ui.available_width() - 190.0).max(120.0)),
+                                .desired_width((ui.available_width() - 320.0).max(160.0)),
                         );
                         if ui.button("File...").clicked() {
                             pick_file_clicked = true;
@@ -600,91 +600,87 @@ impl DesktopApp {
                     if state.profiles.is_empty() {
                         ui.label("No profiles loaded.");
                     }
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        for (index, profile) in state.profiles.iter().enumerate() {
-                            ui.push_id(index, |ui| {
-                                ui.group(|ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.strong(&profile.name);
-                                        ui.label(profile.state.label());
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if ui
-                                                    .add_enabled(
-                                                        profile.state.is_active(),
-                                                        egui::Button::new("Stop"),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    profile_actions
-                                                        .push((profile.path.clone(), false));
-                                                }
-                                                if ui
-                                                    .add_enabled(
-                                                        !profile.state.is_active(),
-                                                        egui::Button::new("Start"),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    profile_actions
-                                                        .push((profile.path.clone(), true));
-                                                }
-                                                if ui.button("Edit").clicked() {
-                                                    edit_profile = Some((
-                                                        profile.path.clone(),
-                                                        profile.name.clone(),
-                                                    ));
-                                                }
-                                            },
-                                        );
-                                    });
-                                    if let (Some(user), Some(host), Some(port)) =
-                                        (&profile.user, &profile.host, profile.port)
-                                    {
-                                        ui.label(format!("Target: {user}@{host}:{port}"));
-                                    } else {
-                                        ui.label(format!("Path: {}", profile.path.display()));
-                                    }
-                                    if let Some(error) = &profile.last_error {
-                                        ui.colored_label(egui::Color32::LIGHT_RED, error);
-                                    }
-                                    if !profile.tasks.is_empty() {
-                                        ui.add_space(4.0);
-                                        egui::Grid::new((index, "tasks"))
-                                            .num_columns(4)
-                                            .striped(true)
-                                            .show(ui, |ui| {
-                                                ui.strong("Task");
-                                                ui.strong("Kind");
-                                                ui.strong("State");
-                                                ui.strong("Detail");
-                                                ui.end_row();
-                                                for task in &profile.tasks {
-                                                    ui.label(&task.label);
-                                                    ui.label(&task.kind);
-                                                    ui.label(if task.running {
-                                                        "running"
-                                                    } else {
-                                                        "stopped"
-                                                    });
-                                                    let detail = task
-                                                        .last_error
-                                                        .clone()
-                                                        .or_else(|| {
-                                                            task.last_code
-                                                                .map(|code| format!("exit {code}"))
-                                                        })
-                                                        .unwrap_or_default();
-                                                    ui.label(detail);
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for (index, profile) in state.profiles.iter().enumerate() {
+                                ui.push_id(index, |ui| {
+                                    ui.group(|ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.strong(&profile.name);
+                                            ui.label(profile.state.label());
+                                            if ui
+                                                .add_enabled(
+                                                    profile.state.is_active(),
+                                                    egui::Button::new("Stop"),
+                                                )
+                                                .clicked()
+                                            {
+                                                profile_actions.push((profile.path.clone(), false));
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    !profile.state.is_active(),
+                                                    egui::Button::new("Start"),
+                                                )
+                                                .clicked()
+                                            {
+                                                profile_actions.push((profile.path.clone(), true));
+                                            }
+                                            if ui.button("Edit").clicked() {
+                                                edit_profile = Some((
+                                                    profile.path.clone(),
+                                                    profile.name.clone(),
+                                                ));
+                                            }
+                                        });
+                                        if let (Some(user), Some(host), Some(port)) =
+                                            (&profile.user, &profile.host, profile.port)
+                                        {
+                                            ui.label(format!("Target: {user}@{host}:{port}"));
+                                        } else {
+                                            ui.label(format!("Path: {}", profile.path.display()));
+                                        }
+                                        if let Some(error) = &profile.last_error {
+                                            ui.colored_label(egui::Color32::LIGHT_RED, error);
+                                        }
+                                        if !profile.tasks.is_empty() {
+                                            ui.add_space(4.0);
+                                            egui::Grid::new((index, "tasks"))
+                                                .num_columns(4)
+                                                .striped(true)
+                                                .show(ui, |ui| {
+                                                    ui.strong("Task");
+                                                    ui.strong("Kind");
+                                                    ui.strong("State");
+                                                    ui.strong("Detail");
                                                     ui.end_row();
-                                                }
-                                            });
-                                    }
+                                                    for task in &profile.tasks {
+                                                        ui.label(&task.label);
+                                                        ui.label(&task.kind);
+                                                        ui.label(if task.running {
+                                                            "running"
+                                                        } else {
+                                                            "stopped"
+                                                        });
+                                                        let detail = task
+                                                            .last_error
+                                                            .clone()
+                                                            .or_else(|| {
+                                                                task.last_code.map(|code| {
+                                                                    format!("exit {code}")
+                                                                })
+                                                            })
+                                                            .unwrap_or_default();
+                                                        ui.label(detail);
+                                                        ui.end_row();
+                                                    }
+                                                });
+                                        }
+                                    });
                                 });
-                            });
-                        }
-                    });
+                            }
+                        });
                 });
             }
             Page::Logs => {
