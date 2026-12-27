@@ -19,5 +19,11 @@ mod state;
 mod topology;
 
 pub use controller::AppController;
-pub use profile_source::load_profile_source;
+pub use omni_tunnel_core::commands::profile::{
+    AgentSetting, ConnectionDocument, ProfileDocument, ProfileSourceKind, TaskDocument,
+};
+pub use profile_source::{
+    create_profile, load_profile_document, load_profile_source, profile_source_kind,
+    save_profile_document,
+};
 pub use state::*;

@@ -139,6 +139,17 @@ resolved through the operating system's font fallback (DirectWrite, CoreText,
 or fontconfig), so localized system messages and other scripts render without
 hard-coded language-specific font paths.
 
+Each profile row has an `Edit` button that opens a graphical profile editor.
+The `New profile` button creates a new profile file in a directory or manifest
+source; a single-file source contains only one profile and cannot add another.
+The editor provides form fields for the connection (`host`, `user`, `port`,
+identity files, password, jump hosts, and agent) and for adding, removing, and
+editing `exec`, `shell`, `agent`, `forward`, and `watchdog` tasks. Saving
+validates the profile with the same parser the runtime uses before writing the
+TOML file. Saving a profile that is currently running restarts it so the new
+configuration takes effect. Comments in hand-written profile files are not
+preserved when the graphical editor rewrites them.
+
 The window lists every discovered profile and can start and stop each profile
 individually. In the tray menu, each profile has its own check item: it is
 checked while that profile is running, and clicking it toggles that profile.

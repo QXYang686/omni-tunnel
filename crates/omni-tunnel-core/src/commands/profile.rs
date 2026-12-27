@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWrite;
 
 use crate::connect::ConnectionTarget;
@@ -140,12 +140,38 @@ impl TaskSpec {
     }
 }
 
-#[derive(Debug, Deserialize)]
+/// Editable on-disk profile document.
+///
+/// This mirrors the TOML schema and is used by frontends that edit profiles
+/// without hand-writing TOML. Paths stay exactly as written (including `~` and
+/// relative paths); [`validate_document`] resolves them against the profile's
+/// directory.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawProfile {
-    connection: Option<RawConnection>,
-    #[serde(default)]
-    tasks: Vec<RawTask>,
+pub struct ProfileDocument {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection: Option<ConnectionDocument>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<TaskDocument>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionDocument {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identity_file: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jump: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentSetting>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -161,37 +187,23 @@ struct RawProfileReference {
     path: PathBuf,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawConnection {
-    host: Option<String>,
-    user: Option<String>,
-    port: Option<u16>,
-    #[serde(default)]
-    identity_file: Vec<PathBuf>,
-    password: Option<String>,
-    jump: Option<String>,
-    #[serde(default)]
-    agent: Option<RawAgentSetting>,
-}
-
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
-enum RawTask {
+pub enum TaskDocument {
     Exec {
         command: String,
     },
     Shell,
     Agent {
-        #[serde(default)]
-        identity_file: Vec<PathBuf>,
-        #[serde(default)]
-        agent: Option<RawAgentSetting>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        identity_file: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<AgentSetting>,
     },
     Forward {
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         local: Vec<String>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         remote: Vec<String>,
     },
     Watchdog {
@@ -202,9 +214,9 @@ enum RawTask {
     },
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
-enum RawAgentSetting {
+pub enum AgentSetting {
     Enabled(bool),
     Path(String),
 }
@@ -219,21 +231,64 @@ fn default_watchdog_count() -> u32 {
 
 #[tracing::instrument(skip_all, fields(path = %path.display()), level = "debug")]
 pub fn load(path: &Path) -> Result<ProfileConfig> {
-    let contents = std::fs::read_to_string(path)
-        .with_context(|| format!("failed to read profile {}", path.display()))?;
-    let raw: RawProfile = toml::from_str(&contents)
-        .with_context(|| format!("failed to parse profile {}", path.display()))?;
+    let document = load_document(path)?;
     let base_dir = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    decode_document(document, base_dir, path)
+        .with_context(|| format!("failed to parse profile {}", path.display()))
+}
 
-    let connection = raw
+/// Reads a profile file as an editable document without resolving paths.
+pub fn load_document(path: &Path) -> Result<ProfileDocument> {
+    let contents = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read profile {}", path.display()))?;
+    toml::from_str(&contents).with_context(|| format!("failed to parse profile {}", path.display()))
+}
+
+/// Validates a document using `path` only to resolve relative paths and to
+/// label errors.
+pub fn validate_document(path: &Path, document: &ProfileDocument) -> Result<ProfileConfig> {
+    let base_dir = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    decode_document(document.clone(), base_dir, path)
+        .with_context(|| format!("failed to parse profile {}", path.display()))
+}
+
+/// Serializes a document to TOML without validating it.
+pub fn document_to_toml(document: &ProfileDocument) -> Result<String> {
+    toml::to_string_pretty(document).context("failed to serialize profile configuration")
+}
+
+/// Validates and writes a profile document to `path`.
+pub fn save_document(path: &Path, document: &ProfileDocument) -> Result<()> {
+    validate_document(path, document)?;
+    let contents = document_to_toml(document)?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    std::fs::write(path, contents)
+        .with_context(|| format!("failed to write profile {}", path.display()))?;
+    Ok(())
+}
+
+fn decode_document(
+    document: ProfileDocument,
+    base_dir: &Path,
+    path: &Path,
+) -> Result<ProfileConfig> {
+    let connection = document
         .connection
         .map(|connection| parse_connection(connection, base_dir))
         .transpose()?;
-    let mut tasks = Vec::with_capacity(raw.tasks.len());
-    for (index, raw_task) in raw.tasks.into_iter().enumerate() {
+    let mut tasks = Vec::with_capacity(document.tasks.len());
+    for (index, raw_task) in document.tasks.into_iter().enumerate() {
         let task = parse_task(raw_task, base_dir)
             .with_context(|| format!("invalid task {} in {}", index + 1, path.display()))?;
         tasks.push(task);
@@ -246,6 +301,93 @@ pub fn load(path: &Path) -> Result<ProfileConfig> {
         "loaded profile configuration"
     );
     Ok(ProfileConfig { connection, tasks })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileSourceKind {
+    Directory,
+    SingleFile,
+    Manifest,
+}
+
+/// Expands `~` and determines whether `source` is a directory, a single
+/// profile file, or a manifest.
+pub fn resolve_source(source: &Path) -> Result<(PathBuf, ProfileSourceKind)> {
+    let expanded = expand_home(source.to_path_buf());
+    let metadata = std::fs::metadata(&expanded)
+        .with_context(|| format!("failed to read profile source {}", expanded.display()))?;
+    if metadata.is_dir() {
+        return Ok((expanded, ProfileSourceKind::Directory));
+    }
+    if !metadata.is_file() {
+        bail!(
+            "profile source {} is neither a file nor a directory",
+            expanded.display()
+        );
+    }
+    let contents = std::fs::read_to_string(&expanded)
+        .with_context(|| format!("failed to read profile file {}", expanded.display()))?;
+    let document: toml::Value = toml::from_str(&contents)
+        .with_context(|| format!("failed to parse TOML file {}", expanded.display()))?;
+    let is_manifest = document
+        .as_table()
+        .is_some_and(|table| table.contains_key("profiles"));
+    let kind = if is_manifest {
+        ProfileSourceKind::Manifest
+    } else {
+        ProfileSourceKind::SingleFile
+    };
+    Ok((expanded, kind))
+}
+
+pub fn source_kind(source: &Path) -> Result<ProfileSourceKind> {
+    Ok(resolve_source(source)?.1)
+}
+
+/// Appends a profile reference to an existing manifest, preserving the
+/// existing text (including comments).
+pub fn append_manifest_profile(
+    manifest: &Path,
+    name: Option<&str>,
+    profile_path: &Path,
+) -> Result<()> {
+    #[derive(Serialize)]
+    struct ManifestEntry<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<&'a str>,
+        path: String,
+    }
+
+    let base_dir = manifest
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let path = profile_path
+        .strip_prefix(base_dir)
+        .unwrap_or(profile_path)
+        .to_string_lossy()
+        .into_owned();
+    let entry = ManifestEntry {
+        name: name.map(str::trim).filter(|name| !name.is_empty()),
+        path,
+    };
+    let mut contents = std::fs::read_to_string(manifest)
+        .with_context(|| format!("failed to read profile manifest {}", manifest.display()))?;
+    if !contents.is_empty() && !contents.ends_with('\n') {
+        contents.push('\n');
+    }
+    if !contents.is_empty() {
+        contents.push('\n');
+    }
+    contents.push_str("[[profiles]]\n");
+    contents
+        .push_str(&toml::to_string(&entry).context("failed to serialize profile manifest entry")?);
+    if !contents.ends_with('\n') {
+        contents.push('\n');
+    }
+    std::fs::write(manifest, contents)
+        .with_context(|| format!("failed to write profile manifest {}", manifest.display()))?;
+    Ok(())
 }
 
 /// Resolves a profile source into a list of individual profiles.
@@ -381,7 +523,7 @@ fn file_stem(path: &Path) -> Option<String> {
         .filter(|stem| !stem.is_empty())
 }
 
-fn parse_connection(raw: RawConnection, base_dir: &Path) -> Result<ConnectionConfig> {
+fn parse_connection(raw: ConnectionDocument, base_dir: &Path) -> Result<ConnectionConfig> {
     if raw.host.as_deref() == Some("") {
         bail!("connection.host must not be empty");
     }
@@ -400,16 +542,17 @@ fn parse_connection(raw: RawConnection, base_dir: &Path) -> Result<ConnectionCon
         None => None,
     };
     let agent = match raw.agent {
-        None | Some(RawAgentSetting::Enabled(true)) => LocalAgentConfig::Default,
-        Some(RawAgentSetting::Enabled(false)) => LocalAgentConfig::Disabled,
-        Some(RawAgentSetting::Path(path)) if path.is_empty() => {
+        None | Some(AgentSetting::Enabled(true)) => LocalAgentConfig::Default,
+        Some(AgentSetting::Enabled(false)) => LocalAgentConfig::Disabled,
+        Some(AgentSetting::Path(path)) if path.is_empty() => {
             bail!("connection agent socket/pipe path must not be empty");
         }
-        Some(RawAgentSetting::Path(path)) => LocalAgentConfig::Path(path),
+        Some(AgentSetting::Path(path)) => LocalAgentConfig::Path(path),
     };
     let identity_file = raw
         .identity_file
         .into_iter()
+        .map(PathBuf::from)
         .map(|path| resolve_path(base_dir, path))
         .collect();
     Ok(ConnectionConfig {
@@ -423,32 +566,33 @@ fn parse_connection(raw: RawConnection, base_dir: &Path) -> Result<ConnectionCon
     })
 }
 
-fn parse_task(raw: RawTask, base_dir: &Path) -> Result<TaskSpec> {
+fn parse_task(raw: TaskDocument, base_dir: &Path) -> Result<TaskSpec> {
     match raw {
-        RawTask::Exec { command } => {
+        TaskDocument::Exec { command } => {
             if command.trim().is_empty() {
                 bail!("exec command must not be empty");
             }
             Ok(TaskSpec::Exec { command })
         }
-        RawTask::Shell => Ok(TaskSpec::Shell),
-        RawTask::Agent {
+        TaskDocument::Shell => Ok(TaskSpec::Shell),
+        TaskDocument::Agent {
             identity_file,
             agent,
         } => {
             let local_agent = match agent {
-                None | Some(RawAgentSetting::Enabled(false)) => LocalAgentConfig::Disabled,
-                Some(RawAgentSetting::Enabled(true)) => LocalAgentConfig::Default,
-                Some(RawAgentSetting::Path(path)) if path.is_empty() => {
+                None | Some(AgentSetting::Enabled(false)) => LocalAgentConfig::Disabled,
+                Some(AgentSetting::Enabled(true)) => LocalAgentConfig::Default,
+                Some(AgentSetting::Path(path)) if path.is_empty() => {
                     bail!("agent task socket/pipe path must not be empty");
                 }
-                Some(RawAgentSetting::Path(path)) => LocalAgentConfig::Path(path),
+                Some(AgentSetting::Path(path)) => LocalAgentConfig::Path(path),
             };
             if identity_file.is_empty() && local_agent == LocalAgentConfig::Disabled {
                 bail!("agent task requires identity_file or agent = true/path");
             }
             let identity_file = identity_file
                 .into_iter()
+                .map(PathBuf::from)
                 .map(|path| resolve_path(base_dir, path))
                 .collect();
             Ok(TaskSpec::Agent {
@@ -456,7 +600,7 @@ fn parse_task(raw: RawTask, base_dir: &Path) -> Result<TaskSpec> {
                 local_agent,
             })
         }
-        RawTask::Forward { local, remote } => {
+        TaskDocument::Forward { local, remote } => {
             let local = parse_forward_rules(local, "local")?;
             let remote = parse_forward_rules(remote, "remote")?;
             if local.is_empty() && remote.is_empty() {
@@ -464,7 +608,7 @@ fn parse_task(raw: RawTask, base_dir: &Path) -> Result<TaskSpec> {
             }
             Ok(TaskSpec::Forward { local, remote })
         }
-        RawTask::Watchdog { interval, count } => {
+        TaskDocument::Watchdog { interval, count } => {
             if interval == 0 {
                 bail!("watchdog interval must be greater than zero");
             }
@@ -543,9 +687,9 @@ fn home_dir() -> Option<PathBuf> {
 mod tests {
     use super::*;
 
-    fn parse_connection_agent(agent: Option<RawAgentSetting>) -> Result<ConnectionConfig> {
+    fn parse_connection_agent(agent: Option<AgentSetting>) -> Result<ConnectionConfig> {
         parse_connection(
-            RawConnection {
+            ConnectionDocument {
                 host: None,
                 user: None,
                 port: None,
@@ -567,21 +711,21 @@ mod tests {
     #[test]
     fn connection_agent_accepts_socket_path_and_false() {
         let connection =
-            parse_connection_agent(Some(RawAgentSetting::Path("/tmp/agent.sock".to_owned())))
+            parse_connection_agent(Some(AgentSetting::Path("/tmp/agent.sock".to_owned())))
                 .expect("connection should parse");
         assert_eq!(
             connection.agent,
             LocalAgentConfig::Path("/tmp/agent.sock".to_owned())
         );
 
-        let connection = parse_connection_agent(Some(RawAgentSetting::Enabled(false)))
+        let connection = parse_connection_agent(Some(AgentSetting::Enabled(false)))
             .expect("connection should parse");
         assert_eq!(connection.agent, LocalAgentConfig::Disabled);
     }
 
     #[test]
     fn connection_agent_rejects_empty_path() {
-        let error = match parse_connection_agent(Some(RawAgentSetting::Path(String::new()))) {
+        let error = match parse_connection_agent(Some(AgentSetting::Path(String::new()))) {
             Err(error) => error,
             Ok(_) => panic!("empty agent path should be rejected"),
         };
@@ -781,5 +925,136 @@ mod tests {
             message.contains(&manifest.display().to_string()),
             "{message}"
         );
+    }
+
+    #[test]
+    fn document_round_trips_through_toml() {
+        let document = ProfileDocument {
+            connection: Some(ConnectionDocument {
+                host: Some("example.com".to_owned()),
+                user: Some("alice".to_owned()),
+                port: Some(2222),
+                identity_file: vec!["~/.ssh/id_ed25519".to_owned()],
+                password: Some("secret".to_owned()),
+                jump: Some("alice@jump.example.com".to_owned()),
+                agent: Some(AgentSetting::Path("/tmp/agent.sock".to_owned())),
+            }),
+            tasks: vec![
+                TaskDocument::Exec {
+                    command: "echo ready".to_owned(),
+                },
+                TaskDocument::Agent {
+                    identity_file: vec!["~/.ssh/id_ed25519".to_owned()],
+                    agent: Some(AgentSetting::Enabled(true)),
+                },
+                TaskDocument::Forward {
+                    local: vec!["9000:127.0.0.1:9001".to_owned()],
+                    remote: vec!["socks5://127.0.0.1:1081".to_owned()],
+                },
+                TaskDocument::Watchdog {
+                    interval: 5,
+                    count: 3,
+                },
+            ],
+        };
+
+        let toml_text = document_to_toml(&document).expect("document should serialize");
+        let parsed: ProfileDocument = toml::from_str(&toml_text).expect("document should parse");
+        let config = validate_document(Path::new("profile.toml"), &parsed)
+            .expect("serialized document should validate");
+
+        assert_eq!(
+            config.connection.expect("connection").host.as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(config.tasks.len(), 4);
+        assert_eq!(
+            config.tasks.iter().map(TaskSpec::kind).collect::<Vec<_>>(),
+            vec!["exec", "agent", "forward", "watchdog"]
+        );
+        assert!(toml_text.contains("[[tasks]]"), "{toml_text}");
+
+        let shell_document = ProfileDocument {
+            connection: None,
+            tasks: vec![TaskDocument::Shell],
+        };
+        let shell_toml = document_to_toml(&shell_document).expect("shell should serialize");
+        assert!(shell_toml.contains("type = \"shell\""), "{shell_toml}");
+        let shell_parsed: ProfileDocument =
+            toml::from_str(&shell_toml).expect("shell should parse");
+        validate_document(Path::new("profile.toml"), &shell_parsed)
+            .expect("shell document should validate");
+    }
+
+    #[test]
+    fn save_document_validates_and_writes_editable_profile() {
+        let temp = TempProfileDir::new("save");
+        let path = temp.path().join("saved.toml");
+        let document = ProfileDocument {
+            connection: Some(ConnectionDocument {
+                host: Some("example.com".to_owned()),
+                user: Some("alice".to_owned()),
+                port: None,
+                identity_file: Vec::new(),
+                password: None,
+                jump: None,
+                agent: Some(AgentSetting::Enabled(false)),
+            }),
+            tasks: vec![TaskDocument::Watchdog {
+                interval: 4,
+                count: 2,
+            }],
+        };
+
+        save_document(&path, &document).expect("document should save");
+        let loaded = load_document(&path).expect("document should load");
+        let config = load(&path).expect("profile should load");
+
+        assert_eq!(loaded, document);
+        assert_eq!(config.tasks.len(), 1);
+        assert!(matches!(
+            config.tasks[0],
+            TaskSpec::Watchdog {
+                interval: 4,
+                count: 2
+            }
+        ));
+    }
+
+    #[test]
+    fn save_document_rejects_invalid_document_without_writing() {
+        let temp = TempProfileDir::new("save-invalid");
+        let path = temp.path().join("invalid.toml");
+        let document = ProfileDocument::default();
+
+        let error = save_document(&path, &document).expect_err("empty profile should be rejected");
+
+        assert!(
+            format!("{error:#}").contains("at least one task"),
+            "{error:#}"
+        );
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn append_manifest_profile_preserves_existing_text() {
+        let temp = TempProfileDir::new("manifest-append");
+        let existing = temp.write("profiles/alpha.toml", "x = 1\n");
+        let manifest = temp.write(
+            "manifest.toml",
+            "# keep this comment\n[[profiles]]\npath = \"profiles/alpha.toml\"\n",
+        );
+        let added = temp.write("profiles/beta.toml", "x = 1\n");
+
+        append_manifest_profile(&manifest, Some("Beta"), &added)
+            .expect("manifest entry should append");
+
+        let contents = std::fs::read_to_string(&manifest).expect("read manifest");
+        assert!(contents.starts_with("# keep this comment\n"), "{contents}");
+        let profiles = load_set(&manifest).expect("manifest should load");
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles[0].path, existing);
+        assert_eq!(profiles[1].name, "Beta");
+        assert_eq!(profiles[1].path, added);
     }
 }

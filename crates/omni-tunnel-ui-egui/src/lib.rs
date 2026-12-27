@@ -11,15 +11,20 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use eframe::egui;
-use omni_tunnel_app::{AppController, AppEvent, LogLevel, LogRecord};
+use omni_tunnel_app::{
+    AppController, AppEvent, LogLevel, LogRecord, ProfileSourceKind, create_profile,
+    profile_source_kind, save_profile_document,
+};
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
 mod global_view;
 mod log_view;
+mod profile_editor;
 mod settings;
 mod tray;
 
 use log_view::{format_log_record, log_matches, render_log_row};
+use profile_editor::{EditorAction, ProfileEditor};
 use settings::{
     GuiSettings, initial_profiles_source, load_settings, pick_profile_directory, pick_profile_file,
     save_settings,
@@ -60,6 +65,7 @@ pub struct DesktopApp {
     profiles_source: String,
     saved_profiles: Option<PathBuf>,
     enabled_profiles: Vec<PathBuf>,
+    profile_editor: Option<ProfileEditor>,
     source_error: Option<String>,
     logs: VecDeque<LogRecord>,
     log_level: LogLevel,
@@ -201,6 +207,7 @@ impl DesktopApp {
             profiles_source,
             saved_profiles,
             enabled_profiles,
+            profile_editor: None,
             source_error,
             logs: VecDeque::new(),
             log_level: LogLevel::Debug,
@@ -288,6 +295,58 @@ impl DesktopApp {
                     format!("failed to load profiles: {message}"),
                 );
             }
+        }
+    }
+
+    fn set_editor_error(&mut self, message: String) {
+        if let Some(editor) = &mut self.profile_editor {
+            editor.error = Some(message);
+        } else {
+            self.push_message(LogLevel::Error, message);
+        }
+    }
+
+    fn save_profile_editor(&mut self) {
+        let prepared = {
+            let Some(editor) = self.profile_editor.as_ref() else {
+                return;
+            };
+            editor.to_document().map(|document| {
+                (
+                    document,
+                    editor.path().map(Path::to_path_buf),
+                    editor.name.clone(),
+                )
+            })
+        };
+        let (document, path, name) = match prepared {
+            Ok(prepared) => prepared,
+            Err(err) => {
+                self.set_editor_error(format!("{err:#}"));
+                return;
+            }
+        };
+        let source = self.profiles_source.trim().to_owned();
+        let result = match path {
+            Some(path) => save_profile_document(&path, &document).map(|()| path),
+            None => create_profile(Path::new(&source), &name, &document),
+        };
+        match result {
+            Ok(saved) => {
+                let was_active = self
+                    .controller
+                    .state_snapshot()
+                    .profiles
+                    .iter()
+                    .any(|profile| profile.path == saved && profile.state.is_active());
+                self.profile_editor = None;
+                self.reload_profiles();
+                if was_active {
+                    self.start_profile(&saved);
+                }
+                self.push_message(LogLevel::Info, format!("saved profile {}", saved.display()));
+            }
+            Err(err) => self.set_editor_error(format!("{err:#}")),
         }
     }
 
@@ -454,6 +513,8 @@ impl DesktopApp {
         let mut log_search = self.log_search.clone();
         let mut log_follow = self.log_follow;
         let mut profile_actions: Vec<(PathBuf, bool)> = Vec::new();
+        let mut edit_profile: Option<(PathBuf, String)> = None;
+        let mut new_profile_clicked = false;
         let mut profiles_source = self.profiles_source.clone();
         let source_error = self.source_error.clone();
         let tray_error = self.tray_error.clone();
@@ -528,6 +589,9 @@ impl DesktopApp {
                         if ui.button("Reload").clicked() {
                             reload_clicked = true;
                         }
+                        if ui.button("New profile").clicked() {
+                            new_profile_clicked = true;
+                        }
                     });
                     if let Some(error) = &source_error {
                         ui.colored_label(egui::Color32::LIGHT_RED, error);
@@ -565,6 +629,12 @@ impl DesktopApp {
                                                 {
                                                     profile_actions
                                                         .push((profile.path.clone(), true));
+                                                }
+                                                if ui.button("Edit").clicked() {
+                                                    edit_profile = Some((
+                                                        profile.path.clone(),
+                                                        profile.name.clone(),
+                                                    ));
                                                 }
                                             },
                                         );
@@ -694,6 +764,55 @@ impl DesktopApp {
                     }
                 });
             }
+        }
+
+        if let Some((path, name)) = edit_profile {
+            match ProfileEditor::open(&path, &name) {
+                Ok(editor) => self.profile_editor = Some(editor),
+                Err(err) => self.push_message(
+                    LogLevel::Error,
+                    format!("failed to open profile {}: {err:#}", path.display()),
+                ),
+            }
+        }
+        if new_profile_clicked {
+            let source = self.profiles_source.trim().to_owned();
+            match profile_source_kind(Path::new(&source)) {
+                Ok(ProfileSourceKind::SingleFile) => self.push_message(
+                    LogLevel::Error,
+                    "cannot create a new profile while the source is a single profile file; choose a directory or a manifest",
+                ),
+                Ok(_) => self.profile_editor = Some(ProfileEditor::new()),
+                Err(err) => self.push_message(
+                    LogLevel::Error,
+                    format!("failed to inspect profile source: {err:#}"),
+                ),
+            }
+        }
+
+        let mut editor_save = false;
+        let mut editor_cancel = false;
+        if let Some(editor) = self.profile_editor.as_mut() {
+            let mut open = true;
+            egui::Window::new("Configure profile")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(560.0)
+                .show(ui.ctx(), |ui| match editor.show(ui) {
+                    EditorAction::Save => editor_save = true,
+                    EditorAction::Cancel => editor_cancel = true,
+                    EditorAction::None => {}
+                });
+            if !open {
+                editor_cancel = true;
+            }
+        }
+        if editor_cancel {
+            self.profile_editor = None;
+        }
+        if editor_save {
+            self.save_profile_editor();
         }
 
         if clear_logs {
