@@ -1057,4 +1057,16 @@ mod tests {
         assert_eq!(profiles[1].name, "Beta");
         assert_eq!(profiles[1].path, added);
     }
+
+    #[test]
+    fn example_configs_are_valid() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let config = load(&root.join("config.example.toml"))
+            .expect("config.example.toml should be a valid profile");
+        let profiles = load_set(&root.join("profiles.example.toml"))
+            .expect("profiles.example.toml should be a valid manifest");
+
+        assert_eq!(config.tasks.len(), 4);
+        assert_eq!(profiles.len(), 3);
+    }
 }

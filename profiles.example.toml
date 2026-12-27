@@ -1,31 +1,12 @@
-# Example multi-profile manifest for omni-tunnel.
-#
-# Point the desktop application at this file, either with
-#   OMNI_TUNNEL_CONFIG=/path/to/profiles.example.toml
-# or by typing its path into the window's Profiles field. A profile source can
-# also be a single profile TOML file or a directory of *.toml profile files;
-# this file is the manifest form.
-#
-# Each entry references one profile file using the same format as
-# config.example.toml, for example:
-#   cp config.example.toml work.toml
-#   cp config.example.toml home.toml
-#
-# `path` may be relative, in which case it is resolved against the directory
-# containing this manifest, or absolute. Paths beginning with `~` are expanded
-# to the user's home directory.
-#
-# `name` is optional; when omitted, the profile name is the target file's
-# stem (for example, "home" for home.toml).
+# Example multi-profile manifest; each entry points to one profile TOML file.
 
 [[profiles]]
-name = "work"
-path = "work.toml"
+name = "work"                                     # Optional display name (defaults to the file stem)
+path = "work.toml"                                # Profile file, relative to this manifest
 
 [[profiles]]
-# No name: shown as "home".
-path = "home.toml"
+path = "home.toml"                                # Name omitted; displays as "home"
 
 [[profiles]]
 name = "server"
-path = "~/.config/omni-tunnel/server.toml"
+path = "~/.config/omni-tunnel/server.toml"        # Absolute paths and ~ are accepted
