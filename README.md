@@ -5,6 +5,11 @@ application (`omni-tunnel-gui`). It supports private-key, ssh-agent, and
 password authentication, jump hosts, TCP/proxy/web forwarding, agent
 forwarding, watchdog keepalive, profiles, and SFTP.
 
+> **Security warning:** omni-tunnel is early-stage software. It does **not**
+> verify SSH host keys, so connections are vulnerable to man-in-the-middle
+> attacks, and it stores profile passwords in plaintext. Do not use it for
+> sensitive hosts or on untrusted networks. See [Security](#security).
+
 ## Build
 
 ```sh
@@ -106,3 +111,37 @@ Cross-compilation requires `cargo-zigbuild`, `zig`, the Rust targets, and `zip`
 for Windows; `x86_64-pc-windows-gnu` also requires `nasm`. macOS packages need
 a macOS SDK (`~/.cache/omni-tunnel/macos-sdk/MacOSX*.sdk` or `SDKROOT`).
 Archives are unsigned and not notarized.
+
+## Security
+
+- **SSH host keys are not verified.** Any machine on the network path can
+  impersonate the remote host, including jump hosts. Commands, forwarded
+  traffic, and agent forwarding are exposed to interception. Use only where
+  the network path is trusted, and prefer OpenSSH for sensitive connections.
+- **Password handling.** `--password` is visible to other local processes and
+  is saved in shell history. Profiles store passwords as plaintext TOML and
+  are written with the default file permissions for your umask. Prefer private
+  keys or ssh-agent, and do not commit real profile files to version control.
+- **Forwarding listeners.** Rules default to `127.0.0.1`. Binding a rule to
+  `*` or another non-loopback address exposes unauthenticated TCP, SOCKS5,
+  HTTP, and web listeners to other machines. Restrict such binds to trusted
+  interfaces and use a firewall.
+- **Agent forwarding.** While an `agent` task is active, the remote host can
+  use the identities you expose through the local SSH agent. Only forward to
+  hosts you trust, and expose only the keys that host needs.
+- **Remote helper.** `agent` and `watchdog` tasks execute
+  `$HOME/.local/bin/omni-tunnel` on the remote host. The binary is not uploaded
+  or verified by omni-tunnel, so make sure that path contains the binary you
+  expect.
+- **Unsigned release artifacts.** Release archives are unsigned and not
+  notarized. Check the published SHA-256 checksums and build from source when
+  provenance matters.
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.

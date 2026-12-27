@@ -81,6 +81,12 @@ append_common_docs() {
     if [ -f README.md ]; then
         cp README.md "$directory/README.md"
     fi
+    if [ -f LICENSE-MIT ]; then
+        cp LICENSE-MIT "$directory/LICENSE-MIT"
+    fi
+    if [ -f LICENSE-APACHE ]; then
+        cp LICENSE-APACHE "$directory/LICENSE-APACHE"
+    fi
     if [ -f config.example.toml ]; then
         cp config.example.toml "$directory/config.example.toml"
     fi

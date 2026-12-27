@@ -3,6 +3,7 @@ name = "omni-tunnel-app"
 version.workspace = true
 edition.workspace = true
 description = "UI-agnostic state and process controller for omni-tunnel"
+license.workspace = true
 
 [dependencies]
 anyhow.workspace = true

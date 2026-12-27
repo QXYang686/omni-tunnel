@@ -3,6 +3,7 @@ name = "omni-tunnel-core"
 version.workspace = true
 edition.workspace = true
 description = "Reusable SSH connection, forwarding, profile, and SFTP runtime for omni-tunnel"
+license.workspace = true
 
 [dependencies]
 anyhow.workspace = true

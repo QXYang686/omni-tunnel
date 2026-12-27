@@ -3,6 +3,7 @@ name = "omni-tunnel-cli"
 version.workspace = true
 edition.workspace = true
 description = "Command-line interface for omni-tunnel"
+license.workspace = true
 
 [[bin]]
 name = "omni-tunnel"

@@ -3,6 +3,7 @@ name = "omni-tunnel-ui-egui"
 version.workspace = true
 edition.workspace = true
 description = "egui desktop view for omni-tunnel"
+license.workspace = true
 
 [[bin]]
 name = "omni-tunnel-gui"
