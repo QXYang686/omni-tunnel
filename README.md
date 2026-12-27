@@ -66,7 +66,7 @@ agent forwarded to the remote host.
 ### Remote helper
 
 `agent` and `watchdog` use an omni-tunnel helper binary already installed at
-`$HOME/.omni-tunnel-helper` on the remote host. The binary is not uploaded and
+`$HOME/.local/bin/omni-tunnel` on the remote host. The binary is not uploaded and
 there is no path option. It must be built for the remote platform and provides
 the hidden `internal watchdog` and `internal agent-setup` modes.
 

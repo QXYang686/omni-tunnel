@@ -2,7 +2,7 @@
 ///
 /// The binary is installed and updated outside omni-tunnel; it is never
 /// uploaded by the client.
-pub const REMOTE_HELPER_PATH: &str = "$HOME/.omni-tunnel-helper";
+pub const REMOTE_HELPER_PATH: &str = "$HOME/.local/bin/omni-tunnel";
 
 pub fn watchdog_command(interval: u64, count: u32) -> String {
     format!(
